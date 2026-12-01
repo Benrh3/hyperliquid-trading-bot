@@ -50,8 +50,8 @@ describe("attachSignals — no-lookahead correctness", () => {
     // Candle 4000 (closeTime 5000): 4500 ≤ 5000 → visible
     expect(candles[3].signals!["test_signal"]).toBe(0.3);
 
-    // Candle 5000 (closeTime 6000): 4500 ≤ 6000 → still 0.3
-    expect(candles[4].signals!["test_signal"]).toBe(0.3);
+    // Candle 5000 (closeTime 6000): series ended at 4500; no new entry → null (guard)
+    expect(candles[4].signals!["test_signal"]).toBeNull();
   });
 
   it("signal at exact close time of a bar is visible to that bar", () => {
@@ -67,11 +67,11 @@ describe("attachSignals — no-lookahead correctness", () => {
     // Candle 1000 (closeTime 2000): 2000 ≤ 2000 → visible at close
     expect(candles[0].signals!["exact"]).toBe(42);
 
-    // Candle 2000 (closeTime 3000): still visible
-    expect(candles[1].signals!["exact"]).toBe(42);
+    // Candle 2000 (closeTime 3000): series ended at 2000; no new entry → null (guard)
+    expect(candles[1].signals!["exact"]).toBeNull();
 
-    // Candle 3000 (closeTime 4000): still visible
-    expect(candles[2].signals!["exact"]).toBe(42);
+    // Candle 3000 (closeTime 4000): still past series end → null
+    expect(candles[2].signals!["exact"]).toBeNull();
   });
 
   it("propagates null signal values (does not fall back to previous non-null)", () => {
@@ -97,8 +97,8 @@ describe("attachSignals — no-lookahead correctness", () => {
     // Candle 3000 (closeTime 4000): 3500 ≤ 4000 → 0.8
     expect(candles[2].signals!["nullable"]).toBe(0.8);
 
-    // Candle 4000 (closeTime 5000): still 0.8
-    expect(candles[3].signals!["nullable"]).toBe(0.8);
+    // Candle 4000 (closeTime 5000): series ended at 3500; no new entry → null (guard)
+    expect(candles[3].signals!["nullable"]).toBeNull();
   });
 
   it("multiple signals within one candle interval: latest at-or-before close wins", () => {
@@ -119,8 +119,8 @@ describe("attachSignals — no-lookahead correctness", () => {
     // Candle 1000 (closeTime 5000): all three capturedAt ≤ 5000 → last wins = 0.3
     expect(candles[0].signals!["rapid"]).toBe(0.3);
 
-    // Candle 5000 (closeTime 9000): still 0.3
-    expect(candles[1].signals!["rapid"]).toBe(0.3);
+    // Candle 5000 (closeTime 9000): series ended at 4000; no new entry → null (guard)
+    expect(candles[1].signals!["rapid"]).toBeNull();
   });
 
   it("multiple signal keys are independent", () => {
@@ -139,12 +139,13 @@ describe("attachSignals — no-lookahead correctness", () => {
     expect(candles[0].signals!["signal_b"]).toBeNull();
 
     // signal_b visible at candle 2000 (2500 ≤ closeTime 3000)
-    expect(candles[1].signals!["signal_a"]).toBe(10);
+    // signal_a ended at 500; no new entry for candle 2000 → null (guard)
+    expect(candles[1].signals!["signal_a"]).toBeNull();
     expect(candles[1].signals!["signal_b"]).toBe(20);
 
-    // Both visible at candle 3000
-    expect(candles[2].signals!["signal_a"]).toBe(10);
-    expect(candles[2].signals!["signal_b"]).toBe(20);
+    // Both series ended; candle 3000 (closeTime 4000) past both seriesEnds → null
+    expect(candles[2].signals!["signal_a"]).toBeNull();
+    expect(candles[2].signals!["signal_b"]).toBeNull();
   });
 
   it("returns empty coverage when no signals provided", () => {
@@ -166,13 +167,14 @@ describe("attachSignals — no-lookahead correctness", () => {
 
     const coverage = attachSignals(candles, signalMap);
 
-    // Candle 1000 (closeTime 2000): 2500 > 2000 → null
+    // Candle 1000 (closeTime 2000): no signal yet → null
     // Candle 2000 (closeTime 3000): 2500 ≤ 3000 → 1.0 → filled
-    // Candle 3000 (closeTime 4000): 3500 ≤ 4000 → null → not filled
-    // Candle 4000 (closeTime 5000): still null → not filled
-    // Candle 5000 (closeTime 6000): still null → not filled
+    // Candle 3000 (closeTime 4000): 3500 ≤ 4000, consumed (null), but closeTime>seriesEnd → guard
+    // Candle 4000 (closeTime 5000): past seriesEnd 3500 → guard → null
+    // Candle 5000 (closeTime 6000): past seriesEnd 3500 → guard → null
+    // seriesEnd = 3500; first truncated candle is 3000 (closeTime 4000 > 3500)
     expect(coverage).toEqual([
-      { key: "partial", filled: 1, total: 5 },
+      { key: "partial", filled: 1, total: 5, truncatedAt: 3500 },
     ]);
   });
 

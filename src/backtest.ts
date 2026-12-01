@@ -324,10 +324,20 @@ export interface SignalTimeSeries {
  *
  * Returns signal coverage metadata for diagnostics.
  */
+export interface SignalCoverage {
+  key:         string;
+  filled:      number;
+  total:       number;
+  /** Timestamp of the last series entry consumed.  Candles after this point
+   *  had their signal nulled rather than forward-filled.  null when the
+   *  series is empty or covers the entire candle window. */
+  truncatedAt: number | null;
+}
+
 export function attachSignals(
   candles:   Candle[],
   signalMap: Map<string, ReadonlyArray<SignalTimeSeries>>,
-): { key: string; filled: number; total: number }[] {
+): SignalCoverage[] {
   if (signalMap.size === 0 || candles.length === 0) return [];
 
   // Infer interval from first consecutive pair; fall back to 0 (safe: uses open time for last bar)
@@ -335,12 +345,19 @@ export function attachSignals(
     ? candles[1].timestamp - candles[0].timestamp
     : 0;
 
-  const coverage: { key: string; filled: number; total: number }[] = [];
+  const coverage: SignalCoverage[] = [];
 
   for (const [key, series] of signalMap) {
+    // The last capturedAt in the series is the hard boundary: any candle
+    // whose closeTime exceeds it receives null, not the last known value.
+    // This makes forward-filling past the end of the series structurally
+    // impossible regardless of how the caller uses the candle array.
+    const seriesEnd = series.length > 0 ? series[series.length - 1].capturedAt : -Infinity;
+
     let ptr = 0;
     let lastValue: number | null = null;
     let filled = 0;
+    let truncatedAt: number | null = null;
 
     for (let ci = 0; ci < candles.length; ci++) {
       const candle = candles[ci];
@@ -348,17 +365,29 @@ export function attachSignals(
       const closeTime = candles[ci + 1]?.timestamp ?? (candle.timestamp + inferredInterval);
 
       // Advance pointer to the last entry at-or-before close time
+      const ptrBefore = ptr;
       while (ptr < series.length && series[ptr].capturedAt <= closeTime) {
         lastValue = series[ptr].value;
         ptr++;
       }
+      const consumed = ptr > ptrBefore;
 
       if (!candle.signals) candle.signals = {};
-      candle.signals[key] = lastValue;
-      if (lastValue !== null) filled++;
+
+      // Null guard: only applies when this candle consumed no real series entry
+      // AND the series has ended before this candle's close. A candle that
+      // consumed the last entry gets the real value, not null — its closeTime
+      // naturally exceeds seriesEnd by definition of the while-loop condition.
+      if (!consumed && series.length > 0 && closeTime > seriesEnd) {
+        candle.signals[key] = null;
+        if (truncatedAt === null) truncatedAt = seriesEnd;
+      } else {
+        candle.signals[key] = lastValue;
+        if (lastValue !== null) filled++;
+      }
     }
 
-    coverage.push({ key, filled, total: candles.length });
+    coverage.push({ key, filled, total: candles.length, truncatedAt });
   }
 
   return coverage;
