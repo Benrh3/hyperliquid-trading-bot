@@ -121,6 +121,7 @@ export interface ResearchEntry {
   method:        string | null;
   result:        string | null;
   verdict:       string | null;
+  in_plain_terms: string | null;
   consequence:   string | null;
   body:          string | null;
   supersedes_id: number | null;

@@ -1685,6 +1685,7 @@ export function createRouter(
         method:       b.method?.trim()   || null,
         result:       b.result?.trim()   || null,
         verdict:      b.verdict?.trim()  || null,
+        in_plain_terms: b.in_plain_terms?.trim() || null,
         consequence:  b.consequence?.trim() || null,
         body:         b.body?.trim()     || null,
         supersedes_id: b.supersedes_id ? parseInt(b.supersedes_id, 10) : null,
