@@ -56,19 +56,37 @@ if [ ! -d "$GIT_BACKUP_DIR/.git" ]; then
   exit 0
 fi
 
-echo "[backup] SQL dump for git: $DB → $GIT_BACKUP_DIR/bot-db.sql"
-sqlite3 "$DB" ".dump" > "$GIT_BACKUP_DIR/bot-db.sql"
-DUMP_SIZE=$(du -h "$GIT_BACKUP_DIR/bot-db.sql" | cut -f1)
-echo "[backup] Dump complete ($DUMP_SIZE)"
+echo "[backup] SQL dump for git: $DB → $GIT_BACKUP_DIR/bot-db.sql.gz"
+sqlite3 "$DB" ".dump" | gzip > "$GIT_BACKUP_DIR/bot-db.sql.gz"
+DUMP_SIZE=$(du -h "$GIT_BACKUP_DIR/bot-db.sql.gz" | cut -f1)
+echo "[backup] Dump complete (compressed: $DUMP_SIZE)"
 
 cd "$GIT_BACKUP_DIR"
-git add bot-db.sql
+
+# One-time transition: remove old uncompressed file from tracking if it exists
+if git ls-files --error-unmatch bot-db.sql > /dev/null 2>&1; then
+  git rm bot-db.sql
+  echo "[backup] Removed old uncompressed bot-db.sql from tracking"
+fi
+
+git add bot-db.sql.gz
 # Only commit if there are changes (avoids empty commits on quiet days)
 if git diff --cached --quiet; then
   echo "[backup] No changes since last backup — skipping commit"
 else
   git commit -m "backup $DATE"
-  git push origin main
+  git push origin master
+  # Verify the push actually landed — a backup that silently fails is no backup
+  REMOTE_HASH=$(git ls-remote origin refs/heads/master 2>/dev/null | cut -f1)
+  LOCAL_HASH=$(git rev-parse HEAD)
+  if [ -z "$REMOTE_HASH" ]; then
+    echo "[backup] WARNING: could not read remote HEAD — verify push manually"
+  elif [ "$REMOTE_HASH" = "$LOCAL_HASH" ]; then
+    echo "[backup] Verified: remote master = $REMOTE_HASH"
+  else
+    echo "[backup] WARNING: remote HEAD ($REMOTE_HASH) != local HEAD ($LOCAL_HASH) — push did not land"
+    exit 1
+  fi
   echo "[backup] Pushed to GitHub (howbrook-quant-backups)"
 fi
 
