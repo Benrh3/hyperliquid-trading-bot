@@ -239,6 +239,10 @@
         <span class="lf-label">Verdict</span>
         <span class="lf-value"><%= entry.verdict %></span>
       <% } %>
+      <% if (entry.in_plain_terms) { %>
+        <span class="lf-label">In plain terms</span>
+        <span class="lf-value"><%= entry.in_plain_terms %></span>
+      <% } %>
       <% if (entry.consequence) { %>
         <span class="lf-label">Consequence</span>
         <span class="lf-value"><%= entry.consequence %></span>

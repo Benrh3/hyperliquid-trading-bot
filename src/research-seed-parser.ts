@@ -30,18 +30,19 @@
 //   - Tags are not in this format; they default to null.
 
 export interface ParsedEntry {
-  slug:           string;
-  kind:           "log" | "essay";
-  title:          string;
-  entry_date:     string;
-  question?:      string;
-  method?:        string;
-  result?:        string;
-  verdict?:       string;
-  consequence?:   string;
-  body?:          string;
-  tags?:          string;
-  supersedes_id?: number;
+  slug:            string;
+  kind:            "log" | "essay";
+  title:           string;
+  entry_date:      string;
+  question?:       string;
+  method?:         string;
+  result?:         string;
+  verdict?:        string;
+  in_plain_terms?: string;
+  consequence?:    string;
+  body?:           string;
+  tags?:           string;
+  supersedes_id?:  number;
 }
 
 // Extract the value of a **FieldName.** paragraph from a block.
@@ -53,8 +54,10 @@ export function extractField(block: string, name: string): string | null {
   if (!startMatch) return null;
 
   const after = block.slice(startMatch.index + startMatch[0].length);
-  // Stop at the next **Word.** marker (must be at start of a line)
-  const nextField = /\n\*\*[A-Za-z]+\.\*\*/.exec(after);
+  // Stop at the next **Label.** marker (must be at start of a line).
+  // Pattern allows multi-word labels like **In plain terms.** — [A-Za-z ]+ with
+  // a word-char anchor at the end prevents a trailing space before the dot.
+  const nextField = /\n\*\*(?:[A-Za-z]+ )*[A-Za-z]+\.\*\*/.exec(after);
   const raw = nextField ? after.slice(0, nextField.index) : after;
   return raw.replace(/\s+/g, " ").trim() || null;
 }
@@ -115,11 +118,12 @@ export function parseSeedFile(content: string): ParsedEntry[] {
       kind:        "log",
       title,
       entry_date:  normaliseDate(rawDate),
-      question:    extractField(trimmed, "Question")    ?? undefined,
-      method:      extractField(trimmed, "Method")      ?? undefined,
-      result:      extractField(trimmed, "Result")      ?? undefined,
-      verdict:     extractField(trimmed, "Verdict")     ?? undefined,
-      consequence: extractField(trimmed, "Consequence") ?? undefined,
+      question:       extractField(trimmed, "Question")       ?? undefined,
+      method:         extractField(trimmed, "Method")         ?? undefined,
+      result:         extractField(trimmed, "Result")         ?? undefined,
+      verdict:        extractField(trimmed, "Verdict")        ?? undefined,
+      in_plain_terms: extractField(trimmed, "In plain terms") ?? undefined,
+      consequence:    extractField(trimmed, "Consequence")    ?? undefined,
     });
   }
 

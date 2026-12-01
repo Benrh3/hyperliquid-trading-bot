@@ -173,6 +173,26 @@ describe("extractField", () => {
   it("is case-insensitive on the field name", () => {
     expect(extractField("**VERDICT.** passed.", "Verdict")).toBe("passed.");
   });
+
+  it("treats a multi-word label as a field boundary — verdict must not bleed into in_plain_terms", () => {
+    // This is the correctness regression guard. Before the fix, the boundary regex
+    // [A-Za-z]+ only matched single-word labels, so **In plain terms.** was
+    // invisible as a boundary and its text was silently folded into verdict.
+    const block = [
+      "**Verdict.** The mechanism was sound.",
+      "",
+      "**In plain terms.** Short explanation here.",
+      "",
+      "**Consequence.** Something changed.",
+    ].join("\n");
+
+    // Verdict must stop at **In plain terms.**, not at **Consequence.**
+    expect(extractField(block, "Verdict")).toBe("The mechanism was sound.");
+    // In plain terms must be independently extractable
+    expect(extractField(block, "In plain terms")).toBe("Short explanation here.");
+    // Consequence must still be correct
+    expect(extractField(block, "Consequence")).toBe("Something changed.");
+  });
 });
 
 describe("toSlug", () => {

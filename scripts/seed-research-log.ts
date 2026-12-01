@@ -45,7 +45,7 @@ if (entries.length === 0 && content.trim().length > 0) {
 const db = new Database(DB_PATH);
 db.pragma("journal_mode = WAL");
 
-// Ensure table exists (migration 016 creates it; apply it inline as a safety net)
+// Ensure table exists (migrations 016+017 create it; apply inline as a safety net for fresh databases)
 db.exec(`
   CREATE TABLE IF NOT EXISTS research_entries (
     id             INTEGER PRIMARY KEY,
@@ -58,6 +58,7 @@ db.exec(`
     method         TEXT,
     result         TEXT,
     verdict        TEXT,
+    in_plain_terms TEXT,
     consequence    TEXT,
     body           TEXT,
     supersedes_id  INTEGER REFERENCES research_entries(id),
@@ -66,14 +67,17 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_re_date ON research_entries (entry_date DESC);
   CREATE INDEX IF NOT EXISTS idx_re_kind ON research_entries (kind);
 `);
+// Apply 017 column addition for databases that only have the 016 schema
+try { db.exec("ALTER TABLE research_entries ADD COLUMN in_plain_terms TEXT;"); }
+catch { /* duplicate column — already applied */ }
 
 const stmtInsert = db.prepare(`
   INSERT OR IGNORE INTO research_entries
     (entry_date, created_at, kind, title, slug, question, method, result,
-     verdict, consequence, body, supersedes_id, tags)
+     verdict, in_plain_terms, consequence, body, supersedes_id, tags)
   VALUES
     (@entry_date, @created_at, @kind, @title, @slug, @question, @method, @result,
-     @verdict, @consequence, @body, @supersedes_id, @tags)
+     @verdict, @in_plain_terms, @consequence, @body, @supersedes_id, @tags)
 `);
 
 const stmtExists = db.prepare(
@@ -98,11 +102,12 @@ for (const e of entries) {
     kind:          e.kind,
     title:         e.title,
     slug:          e.slug,
-    question:      e.question      ?? null,
-    method:        e.method        ?? null,
-    result:        e.result        ?? null,
-    verdict:       e.verdict       ?? null,
-    consequence:   e.consequence   ?? null,
+    question:       e.question       ?? null,
+    method:         e.method         ?? null,
+    result:         e.result         ?? null,
+    verdict:        e.verdict        ?? null,
+    in_plain_terms: e.in_plain_terms ?? null,
+    consequence:    e.consequence    ?? null,
     body:          e.body          ?? null,
     supersedes_id: e.supersedes_id ?? null,
     tags:          e.tags          ?? null,
