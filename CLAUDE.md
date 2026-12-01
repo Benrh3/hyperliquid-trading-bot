@@ -94,3 +94,5 @@ For view/CSS-only changes, leave the `snapshot-poller` PM2 process untouched. PM
 - Architecture, diagnostics, and prompt-writing happen in chat; Claude Code makes the file edits.
 - Keep sessions short and task-scoped; commit between tasks.
 - The running task list lives in `BACKLOG.md` (gitignored, never committed) as Now / Next / Parked / Anomalies / Done.
+- **Claude Code writes to the LAPTOP only.** Nothing reaches the server until committed and pushed. End every session by committing, pushing, and reporting `git log --oneline -1` plus confirmation that `git status` is clean. "Done" without that is not done.
+- Use `./scripts/ship.sh "message"` to test → build → commit → push → deploy → verify in one shot.

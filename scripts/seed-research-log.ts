@@ -2,23 +2,7 @@
 // Idempotent seeder: reads RESEARCH-LOG-SEED.md, parses entries, inserts any
 // that don't already exist (keyed on slug — existing slugs are skipped).
 //
-// RESEARCH-LOG-SEED.md format:
-//   Each entry is separated by a line of "---" (after the first entry).
-//   Every entry starts with a YAML frontmatter block:
-//     ---
-//     slug: my-slug
-//     kind: log | essay
-//     title: Entry title
-//     entry_date: 2026-08-15
-//     question: What was asked          # log only
-//     method: How it was done           # log only
-//     result: What was found            # log only
-//     verdict: passed | failed | inconclusive | superseded
-//     consequence: What changes         # log only
-//     tags: funding,backtest            # optional
-//     supersedes_id: 3                  # optional
-//     ---
-//     Body text here (essays: full markdown; logs: ignored unless "body:" present)
+// See scripts/seed-research-log-parser.ts for the expected file format.
 //
 // Usage:
 //   npx tsx scripts/seed-research-log.ts
@@ -28,6 +12,7 @@
 import Database from "better-sqlite3";
 import { existsSync, readFileSync } from "fs";
 import { resolve } from "path";
+import { parseSeedFile } from "../src/research-seed-parser.js";
 
 const DB_PATH   = process.env["DB_PATH"]   ?? resolve(process.cwd(), "data/bot.db");
 const SEED_FILE = process.env["SEED_FILE"] ?? resolve(process.cwd(), "RESEARCH-LOG-SEED.md");
@@ -40,6 +25,20 @@ if (!existsSync(SEED_FILE)) {
 
 if (!existsSync(DB_PATH)) {
   console.error(`[seed] Database not found at ${DB_PATH}`);
+  process.exit(1);
+}
+
+const content = readFileSync(SEED_FILE, "utf-8");
+const entries = parseSeedFile(content);
+
+console.log(`[seed] Parsed ${entries.length} entries from ${SEED_FILE}`);
+
+// A non-empty file that produced zero entries almost certainly means the
+// parser and the file format disagree. Exit non-zero so the caller notices.
+if (entries.length === 0 && content.trim().length > 0) {
+  console.error(`[seed] ERROR: file is non-empty (${content.trim().length} chars) but 0 entries parsed.`);
+  console.error(`[seed] Expected format: ## YYYY-MM-DD — Title headings with **Field.** paragraphs.`);
+  console.error(`[seed] See scripts/seed-research-log-parser.ts for the full spec.`);
   process.exit(1);
 }
 
@@ -81,124 +80,14 @@ const stmtExists = db.prepare(
   `SELECT id FROM research_entries WHERE slug = ?`
 );
 
-// ── Parser ────────────────────────────────────────────────────────────────────
-
-interface ParsedEntry {
-  slug:          string;
-  kind:          "log" | "essay";
-  title:         string;
-  entry_date:    string;
-  question?:     string;
-  method?:       string;
-  result?:       string;
-  verdict?:      string;
-  consequence?:  string;
-  body?:         string;
-  tags?:         string;
-  supersedes_id?: number;
-}
-
-function parseSeedFile(content: string): ParsedEntry[] {
-  // Split on "---" lines that appear between entries (not inside frontmatter)
-  // Strategy: find all frontmatter blocks and extract each entry.
-  const entries: ParsedEntry[] = [];
-  const lines = content.split("\n");
-  let i = 0;
-
-  while (i < lines.length) {
-    // Skip blank lines between entries
-    while (i < lines.length && lines[i]!.trim() === "") i++;
-    if (i >= lines.length) break;
-
-    // Expect "---" to open frontmatter
-    if (lines[i]!.trim() !== "---") {
-      // Could be a leading "---" separator between entries — skip
-      if (lines[i]!.trim() === "---") { i++; continue; }
-      // Otherwise skip non-frontmatter lines
-      i++;
-      continue;
-    }
-    i++; // consume opening ---
-
-    // Read YAML fields until closing ---
-    const fm: Record<string, string> = {};
-    while (i < lines.length && lines[i]!.trim() !== "---") {
-      const line = lines[i]!;
-      const colon = line.indexOf(":");
-      if (colon > 0) {
-        const key = line.slice(0, colon).trim();
-        const val = line.slice(colon + 1).trim();
-        // Strip inline # comments
-        fm[key] = val.replace(/\s+#.*$/, "").trim();
-      }
-      i++;
-    }
-    if (i < lines.length) i++; // consume closing ---
-
-    // Collect body text until next "---" that opens a new entry's frontmatter,
-    // OR end of file. We detect a new entry as a "---" on its own line followed
-    // by a valid frontmatter block (we just collect until a bare "---").
-    const bodyLines: string[] = [];
-    while (i < lines.length) {
-      if (lines[i]!.trim() === "---") {
-        // Peek ahead: if the next non-blank line after this "---" contains "slug:",
-        // it's a new entry — stop here.
-        let j = i + 1;
-        while (j < lines.length && lines[j]!.trim() === "") j++;
-        const looksLikeNewEntry = j < lines.length &&
-          (lines[j]!.includes("slug:") || lines[j]!.includes("kind:") || lines[j]!.includes("title:"));
-        if (looksLikeNewEntry) break;
-        // Otherwise it's just a "---" inside the body
-        bodyLines.push(lines[i]!);
-        i++;
-      } else {
-        bodyLines.push(lines[i]!);
-        i++;
-      }
-    }
-
-    if (!fm["slug"] || !fm["kind"] || !fm["title"] || !fm["entry_date"]) {
-      console.warn(`[seed] Skipping incomplete entry (missing slug/kind/title/entry_date):`, fm);
-      continue;
-    }
-
-    const kind: "log" | "essay" = fm["kind"] === "essay" ? "essay" : "log";
-    const body = bodyLines.join("\n").trim();
-
-    entries.push({
-      slug:         fm["slug"]!,
-      kind,
-      title:        fm["title"]!,
-      entry_date:   fm["entry_date"]!,
-      question:     fm["question"]   || undefined,
-      method:       fm["method"]     || undefined,
-      result:       fm["result"]     || undefined,
-      verdict:      fm["verdict"]    || undefined,
-      consequence:  fm["consequence"] || undefined,
-      body:         body             || undefined,
-      tags:         fm["tags"]       || undefined,
-      supersedes_id: fm["supersedes_id"] ? parseInt(fm["supersedes_id"]!, 10) : undefined,
-    });
-  }
-
-  return entries;
-}
-
-// ── Main ──────────────────────────────────────────────────────────────────────
-
-const content  = readFileSync(SEED_FILE, "utf-8");
-const entries  = parseSeedFile(content);
-const now      = Date.now();
-
-console.log(`[seed] Parsed ${entries.length} entries from ${SEED_FILE}`);
-
+const now = Date.now();
 let inserted = 0;
 let skipped  = 0;
 
 for (const e of entries) {
   const existing = stmtExists.get(e.slug);
   if (existing) {
-    console.log(`  skip  ${e.slug} (already exists)`);
+    console.log(`  skip   ${e.slug}`);
     skipped++;
     continue;
   }

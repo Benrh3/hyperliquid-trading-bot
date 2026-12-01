@@ -155,6 +155,7 @@ export class TradesAggregator {
 
   private client: TradesSubscriptionClient | null;
   private readonly ownsClient: boolean;
+  private ownedTransport: WebSocketTransport | null = null;
   private perpSub: ISubscription | null = null;
   private spotSub: ISubscription | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -190,6 +191,11 @@ export class TradesAggregator {
     this.perpSub = null;
     this.spotSub = null;
     await Promise.allSettled(subs.map((s) => s.unsubscribe()));
+    if (this.ownsClient && this.ownedTransport) {
+      try { await this.ownedTransport.close(); } catch { /* ignore close errors on shutdown */ }
+      this.ownedTransport = null;
+      this.client = null;
+    }
   }
 
   getPerpWindows(): CoinWindows {
@@ -206,9 +212,17 @@ export class TradesAggregator {
 
     try {
       if (this.ownsClient) {
+        // Close the previous transport before creating a new one — each
+        // WebSocketTransport holds an open socket fd and event listeners.
+        // Without this, every reconnect leaks the previous instance.
+        if (this.ownedTransport) {
+          try { await this.ownedTransport.close(); } catch { /* ignore */ }
+          this.ownedTransport = null;
+        }
         const transport = new WebSocketTransport({
           reconnect: { WebSocket: WebSocket as unknown as typeof globalThis.WebSocket },
         });
+        this.ownedTransport = transport;
         this.client = new SubscriptionClient({ transport });
       }
       const client = this.client!;

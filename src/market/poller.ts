@@ -424,6 +424,9 @@ export class SnapshotPoller {
     }
 
     this.store.runRetentionPolicy(this.retentionRawDays);
+
+    const heapMB = (process.memoryUsage().heapUsed / 1_048_576).toFixed(1);
+    console.log(`[snapshot-poller] heap ${heapMB} MB`);
   }
 
   /** Read the trades aggregator's current CVD/trade-count windows for `symbol`, plus filled-fraction meta. */
