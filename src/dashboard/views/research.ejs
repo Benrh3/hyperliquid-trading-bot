@@ -1,0 +1,560 @@
+<%- include('_head', { title: 'Research' }) %>
+<style>
+  /* ── Research pillar: amber accent ── */
+  :root {
+    --accent:        #F59E0B;
+    --accent-dim:    rgba(245,158,11,0.12);
+    --accent-border: rgba(245,158,11,0.25);
+    --border:        rgba(245,158,11,0.09);
+  }
+
+  .research-header {
+    padding: var(--sp-6) var(--sp-6) var(--sp-4);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-4);
+    flex-wrap: wrap;
+  }
+  .research-header h1 {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .research-header .entry-count {
+    font-size: var(--t-label);
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .05em;
+  }
+
+  /* Tag filter strip */
+  .tag-strip {
+    padding: var(--sp-3) var(--sp-6);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .tag-strip-label {
+    font-size: var(--t-label);
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--muted);
+    margin-right: var(--sp-1);
+  }
+  .tag-pill {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 20px;
+    font-size: 11px;
+    font-weight: 500;
+    text-decoration: none;
+    border: 1px solid var(--accent-border);
+    color: var(--muted);
+    transition: color .1s, background .1s;
+  }
+  .tag-pill:hover { color: var(--accent); background: var(--accent-dim); }
+  .tag-pill.active { color: var(--accent); background: var(--accent-dim); border-color: var(--accent); }
+  .tag-clear {
+    font-size: 11px;
+    color: var(--muted);
+    text-decoration: none;
+    padding: 2px 8px;
+  }
+  .tag-clear:hover { color: var(--text); }
+
+  /* Admin compose button */
+  .compose-btn {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 6px 14px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-border);
+    border-radius: 6px;
+    color: var(--accent);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background .1s;
+  }
+  .compose-btn:hover { background: rgba(245,158,11,0.2); }
+
+  /* Timeline */
+  .timeline {
+    max-width: 800px;
+    margin: 0 auto;
+    padding: var(--sp-5) var(--sp-6);
+  }
+  .timeline-empty {
+    padding: var(--sp-6);
+    color: var(--muted);
+    font-size: 14px;
+    text-align: center;
+  }
+
+  /* Entry card */
+  .re-card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    margin-bottom: var(--sp-4);
+    overflow: hidden;
+  }
+  .re-card.superseded {
+    opacity: 0.65;
+  }
+
+  /* Log summary row (always visible) */
+  .re-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+  .re-summary::-webkit-details-marker { display: none; }
+  .re-summary::marker { display: none; }
+  .re-summary:hover { background: var(--surface2); }
+
+  .re-date {
+    font-size: 11px;
+    font-family: 'SFMono-Regular', Consolas, monospace;
+    color: var(--muted);
+    white-space: nowrap;
+    min-width: 72px;
+  }
+  .re-kind-badge {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    padding: 2px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .re-kind-log   { background: var(--accent-dim);  color: var(--accent); border: 1px solid var(--accent-border); }
+  .re-kind-essay { background: rgba(99,102,241,0.12); color: #818CF8; border: 1px solid rgba(129,140,248,0.25); }
+
+  .re-title {
+    flex: 1;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .re-title a { color: inherit; text-decoration: none; }
+  .re-title a:hover { color: var(--accent); }
+
+  .re-verdict {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    padding: 2px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .re-verdict-passed       { background: rgba(34,197,94,0.12);  color: var(--up); }
+  .re-verdict-failed       { background: rgba(239,68,68,0.12);  color: var(--down); }
+  .re-verdict-inconclusive { background: rgba(100,116,139,0.15); color: #94a3b8; }
+  .re-verdict-superseded   { background: rgba(100,116,139,0.1);  color: #64748b; }
+
+  .re-chevron {
+    color: var(--muted);
+    font-size: 12px;
+    transition: transform .15s;
+  }
+  details[open] .re-chevron { transform: rotate(90deg); }
+
+  /* Log expanded body */
+  .re-body {
+    padding: var(--sp-3) var(--sp-4) var(--sp-4);
+    border-top: 1px solid var(--border);
+  }
+  .re-fields {
+    display: grid;
+    grid-template-columns: 100px 1fr;
+    gap: var(--sp-2) var(--sp-3);
+    font-size: 13px;
+  }
+  .re-field-label {
+    font-size: var(--t-label);
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--muted);
+    padding-top: 2px;
+  }
+  .re-field-value {
+    color: var(--text);
+    line-height: 1.5;
+    white-space: pre-wrap;
+  }
+  .re-field-value a { color: var(--accent); }
+
+  .re-tags {
+    margin-top: var(--sp-3);
+    display: flex;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+  .re-tag {
+    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: 20px;
+    background: var(--accent-dim);
+    color: var(--muted);
+    text-decoration: none;
+    border: 1px solid var(--accent-border);
+  }
+  .re-tag:hover { color: var(--accent); }
+
+  .re-superseded-notice {
+    margin-top: var(--sp-3);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .re-superseded-notice a { color: var(--accent); }
+
+  /* Essay card: no expand; just the summary row links out */
+  .re-essay-card .re-summary { cursor: default; }
+  .re-essay-card .re-summary:hover { background: transparent; }
+
+  /* Admin compose form */
+  .compose-panel {
+    display: none;
+    max-width: 800px;
+    margin: var(--sp-5) auto 0;
+    background: var(--surface);
+    border: 1px solid var(--accent-border);
+    border-radius: 8px;
+    padding: var(--sp-5);
+  }
+  .compose-panel.open { display: block; }
+  .compose-panel h2 {
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: var(--sp-4);
+    color: var(--accent);
+  }
+  .form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--sp-3);
+    margin-bottom: var(--sp-3);
+  }
+  .form-row.full { grid-template-columns: 1fr; }
+  .form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .form-group label {
+    font-size: var(--t-label);
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--muted);
+  }
+  .form-group input,
+  .form-group select,
+  .form-group textarea {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text);
+    font-size: 13px;
+    padding: 7px 10px;
+    font-family: inherit;
+    resize: vertical;
+    transition: border-color .1s;
+  }
+  .form-group input:focus,
+  .form-group select:focus,
+  .form-group textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .form-submit {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-3);
+    margin-top: var(--sp-4);
+  }
+  .btn-cancel {
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--muted);
+    font-size: 13px;
+    padding: 7px 16px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn-cancel:hover { color: var(--text); border-color: var(--muted); }
+  .btn-submit {
+    background: var(--accent);
+    border: none;
+    border-radius: 5px;
+    color: #000;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 7px 20px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: opacity .1s;
+  }
+  .btn-submit:hover { opacity: 0.85; }
+  .form-error {
+    color: var(--down);
+    font-size: 13px;
+    margin-top: var(--sp-2);
+    display: none;
+  }
+</style>
+<%- include('_nav') %>
+
+<div class="research-header">
+  <h1>Research</h1>
+  <span class="entry-count"><%= entries.length %> <%= entries.length === 1 ? 'entry' : 'entries' %><% if (activeTag) { %> · tag: <%= activeTag %><% } %></span>
+  <% if (locals.isAdmin) { %>
+  <a class="compose-btn" id="compose-toggle" href="#">+ New Entry</a>
+  <% } %>
+</div>
+
+<% if (tags.length > 0) { %>
+<div class="tag-strip">
+  <span class="tag-strip-label">Tags</span>
+  <% tags.forEach(function(t) { %>
+    <a href="/research?tag=<%= encodeURIComponent(t) %>"
+       class="tag-pill<%= activeTag === t ? ' active' : '' %>"><%= t %></a>
+  <% }) %>
+  <% if (activeTag) { %><a href="/research" class="tag-clear">× clear</a><% } %>
+</div>
+<% } %>
+
+<% if (locals.isAdmin) { %>
+<div class="compose-panel" id="compose-panel">
+  <h2>New Research Entry</h2>
+  <div id="form-error" class="form-error"></div>
+  <form id="research-form">
+    <div class="form-row">
+      <div class="form-group">
+        <label>Kind</label>
+        <select name="kind" id="form-kind">
+          <option value="log">Log (structured investigation)</option>
+          <option value="essay">Essay (free-form markdown)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Entry Date (ISO)</label>
+        <input type="date" name="entry_date" required>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Title</label>
+        <input type="text" name="title" required placeholder="Concise title">
+      </div>
+      <div class="form-group">
+        <label>Slug</label>
+        <input type="text" name="slug" required pattern="[a-z0-9-]+" placeholder="url-safe-slug">
+      </div>
+    </div>
+    <div id="log-fields">
+      <div class="form-row full">
+        <div class="form-group">
+          <label>Question</label>
+          <textarea name="question" rows="2" placeholder="What was asked"></textarea>
+        </div>
+      </div>
+      <div class="form-row full">
+        <div class="form-group">
+          <label>Method</label>
+          <textarea name="method" rows="2" placeholder="How it was investigated"></textarea>
+        </div>
+      </div>
+      <div class="form-row full">
+        <div class="form-group">
+          <label>Result</label>
+          <textarea name="result" rows="2" placeholder="What was found"></textarea>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Verdict</label>
+          <select name="verdict">
+            <option value="">— none —</option>
+            <option value="passed">passed</option>
+            <option value="failed">failed</option>
+            <option value="inconclusive">inconclusive</option>
+            <option value="superseded">superseded</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Consequence</label>
+          <input type="text" name="consequence" placeholder="What changes as a result">
+        </div>
+      </div>
+    </div>
+    <div id="essay-fields" style="display:none">
+      <div class="form-row full">
+        <div class="form-group">
+          <label>Body (Markdown)</label>
+          <textarea name="body" rows="12" placeholder="Markdown essay body"></textarea>
+        </div>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Tags (comma-separated)</label>
+        <input type="text" name="tags" placeholder="funding,backtest,hype">
+      </div>
+      <div class="form-group">
+        <label>Supersedes ID (optional)</label>
+        <input type="number" name="supersedes_id" placeholder="id of prior entry">
+      </div>
+    </div>
+    <div class="form-submit">
+      <button type="button" class="btn-cancel" id="compose-cancel">Cancel</button>
+      <button type="submit" class="btn-submit">Save Entry</button>
+    </div>
+  </form>
+</div>
+<% } %>
+
+<div class="timeline">
+  <% if (entries.length === 0) { %>
+  <div class="timeline-empty">No research entries yet.</div>
+  <% } %>
+  <% entries.forEach(function(e) { %>
+    <% var isSuperseded = e.verdict === 'superseded'; %>
+    <% var tags = e.tags ? e.tags.split(',').map(function(t) { return t.trim(); }).filter(Boolean) : []; %>
+    <% if (e.kind === 'essay') { %>
+      <div class="re-card re-essay-card<%= isSuperseded ? ' superseded' : '' %>">
+        <div class="re-summary">
+          <span class="re-date"><%= e.entry_date %></span>
+          <span class="re-kind-badge re-kind-essay">Essay</span>
+          <span class="re-title"><a href="/research/<%= e.slug %>"><%= e.title %></a></span>
+          <% if (e.verdict) { %>
+            <span class="re-verdict re-verdict-<%= e.verdict %>"><%= e.verdict %></span>
+          <% } %>
+        </div>
+      </div>
+    <% } else { %>
+      <details class="re-card<%= isSuperseded ? ' superseded' : '' %>">
+        <summary class="re-summary">
+          <span class="re-date"><%= e.entry_date %></span>
+          <span class="re-kind-badge re-kind-log">Log</span>
+          <span class="re-title"><a href="/research/<%= e.slug %>" onclick="event.stopPropagation()"><%= e.title %></a></span>
+          <% if (e.verdict) { %>
+            <span class="re-verdict re-verdict-<%= e.verdict %>"><%= e.verdict %></span>
+          <% } %>
+          <span class="re-chevron">›</span>
+        </summary>
+        <div class="re-body">
+          <div class="re-fields">
+            <% if (e.question) { %>
+              <span class="re-field-label">Question</span>
+              <span class="re-field-value"><%= e.question %></span>
+            <% } %>
+            <% if (e.method) { %>
+              <span class="re-field-label">Method</span>
+              <span class="re-field-value"><%= e.method %></span>
+            <% } %>
+            <% if (e.result) { %>
+              <span class="re-field-label">Result</span>
+              <span class="re-field-value"><%= e.result %></span>
+            <% } %>
+            <% if (e.consequence) { %>
+              <span class="re-field-label">Consequence</span>
+              <span class="re-field-value"><%= e.consequence %></span>
+            <% } %>
+          </div>
+          <% if (tags.length > 0) { %>
+            <div class="re-tags">
+              <% tags.forEach(function(t) { %>
+                <a href="/research?tag=<%= encodeURIComponent(t) %>" class="re-tag"><%= t %></a>
+              <% }) %>
+            </div>
+          <% } %>
+          <% if (e.supersedes_id) { %>
+            <div class="re-superseded-notice">
+              Revises <a href="/research/entry/<%= e.supersedes_id %>">#<%= e.supersedes_id %></a>
+              — <a href="/research/<%= e.slug %>">view full entry</a>
+            </div>
+          <% } %>
+        </div>
+      </details>
+    <% } %>
+  <% }) %>
+</div>
+
+<% if (locals.isAdmin) { %>
+<script>
+(function() {
+  var toggle  = document.getElementById('compose-toggle');
+  var panel   = document.getElementById('compose-panel');
+  var cancel  = document.getElementById('compose-cancel');
+  var kindSel = document.getElementById('form-kind');
+  var logF    = document.getElementById('log-fields');
+  var essayF  = document.getElementById('essay-fields');
+  var errBox  = document.getElementById('form-error');
+  var form    = document.getElementById('research-form');
+
+  function toggleKind() {
+    var k = kindSel.value;
+    logF.style.display   = k === 'log'   ? '' : 'none';
+    essayF.style.display = k === 'essay' ? '' : 'none';
+  }
+  kindSel.addEventListener('change', toggleKind);
+
+  toggle.addEventListener('click', function(ev) {
+    ev.preventDefault();
+    panel.classList.toggle('open');
+    if (panel.classList.contains('open')) {
+      var dateInput = form.querySelector('[name=entry_date]');
+      if (dateInput && !dateInput.value) {
+        var today = new Date().toISOString().slice(0, 10);
+        dateInput.value = today;
+      }
+    }
+  });
+
+  cancel.addEventListener('click', function() {
+    panel.classList.remove('open');
+  });
+
+  form.addEventListener('submit', function(ev) {
+    ev.preventDefault();
+    errBox.style.display = 'none';
+    var data = {};
+    new FormData(form).forEach(function(v, k) { data[k] = v; });
+    // strip empty supersedes_id
+    if (!data.supersedes_id) delete data.supersedes_id;
+    fetch('/research', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(data)
+    }).then(function(r) {
+      return r.json().then(function(j) { return { ok: r.ok, body: j }; });
+    }).then(function(r) {
+      if (!r.ok) {
+        errBox.textContent = r.body.error || 'Save failed';
+        errBox.style.display = 'block';
+        return;
+      }
+      window.location.href = '/research/' + r.body.slug;
+    }).catch(function(e) {
+      errBox.textContent = e.message;
+      errBox.style.display = 'block';
+    });
+  });
+})();
+</script>
+<% } %>
+

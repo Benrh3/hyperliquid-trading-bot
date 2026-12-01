@@ -7,8 +7,9 @@
   <a href="/" class="nav-brand">Howbrook <span class="brand-desc">Quant</span></a>
   <button class="hamburger" id="nav-hamburger" aria-label="Menu">&#9776;</button>
   <div class="nav-links" id="nav-links">
-    <a href="/"       class="nav-link<%= _p === 'bot'    ? ' active' : '' %>">Trading Bot</a>
-    <a href="/market"  class="nav-link<%= _p === 'market' ? ' active' : '' %>">Market</a>
+    <a href="/"         class="nav-link<%= _p === 'bot'      ? ' active' : '' %>">Trading Bot</a>
+    <a href="/market"   class="nav-link<%= _p === 'market'   ? ' active' : '' %>">Market</a>
+    <a href="/research" class="nav-link<%= _p === 'research' ? ' active' : '' %>">Research</a>
     <% if (locals.isAdmin) { %><a href="/logout" class="nav-link nav-mobile-auth" style="display:none">Logout</a><% } else if (locals.authConfigured) { %><a href="/login" class="nav-link nav-mobile-auth" style="display:none">Login</a><% } %>
   </div>
   <div class="nav-right">

@@ -248,7 +248,9 @@ export function createRouter(
   // ── Shared locals for _nav.ejs ──────────────────────────────────────────
   router.use((req, res, next) => {
     res.locals.currentPath = req.path;
-    res.locals.pillar = req.path.startsWith("/market") ? "market" : "bot";
+    res.locals.pillar = req.path.startsWith("/market")   ? "market"
+                    : req.path.startsWith("/research") ? "research"
+                    : "bot";
     res.locals.network = res.locals.network ?? config.exchange.network;
     next();
   });
@@ -1636,7 +1638,185 @@ export function createRouter(
     });
   });
 
+  // ── Research pillar ──────────────────────────────────────────────────────
+
+  router.get("/research", (req, res) => {
+    const tag = typeof req.query.tag === "string" ? req.query.tag : undefined;
+    const entries = logger.getResearchTimeline(tag);
+    const tags    = logger.getResearchTags();
+    res.render("research", { entries, tags, activeTag: tag ?? null });
+  });
+
+  router.get("/research/:slug", (req, res) => {
+    const entry = logger.getResearchBySlug(req.params.slug);
+    if (!entry) { res.status(404).end(); return; }
+    const supersedes    = entry.supersedes_id != null ? logger.getResearchById(entry.supersedes_id) : null;
+    const supersededBy  = logger.getResearchSupersededBy(entry.id);
+    const bodyHtml      = entry.kind === "essay" && entry.body ? renderMarkdown(entry.body) : null;
+    res.render("research-entry", { entry, supersedes, supersededBy, bodyHtml });
+  });
+
+  router.post("/research", (req, res) => {
+    try {
+      const b = req.body as Record<string, string | undefined>;
+      const kind = b.kind === "essay" ? "essay" : "log";
+
+      const slug = (b.slug ?? "").trim();
+      if (!slug || !/^[a-z0-9-]+$/.test(slug)) {
+        res.status(400).json({ error: "slug must be lowercase letters, digits, hyphens" });
+        return;
+      }
+      if (!b.title?.trim()) {
+        res.status(400).json({ error: "title is required" });
+        return;
+      }
+      if (!b.entry_date?.trim()) {
+        res.status(400).json({ error: "entry_date is required" });
+        return;
+      }
+
+      const entry = logger.insertResearchEntry({
+        entry_date:   b.entry_date.trim(),
+        created_at:   Date.now(),
+        kind,
+        title:        b.title.trim(),
+        slug,
+        question:     b.question?.trim() || null,
+        method:       b.method?.trim()   || null,
+        result:       b.result?.trim()   || null,
+        verdict:      b.verdict?.trim()  || null,
+        consequence:  b.consequence?.trim() || null,
+        body:         b.body?.trim()     || null,
+        supersedes_id: b.supersedes_id ? parseInt(b.supersedes_id, 10) : null,
+        tags:         b.tags?.trim()     || null,
+      });
+
+      if (req.headers.accept?.includes("application/json")) {
+        res.json({ ok: true, id: entry.id, slug: entry.slug });
+      } else {
+        res.redirect(`/research/${entry.slug}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("UNIQUE constraint failed: research_entries.slug")) {
+        res.status(409).json({ error: "A research entry with that slug already exists" });
+        return;
+      }
+      res.status(500).json({ error: msg });
+    }
+  });
+
   return router;
+}
+
+// ── Inline markdown renderer (no external dependencies) ──────────────────────
+// Handles: headings, bold, italic, inline code, fenced code blocks, unordered lists,
+// ordered lists, blockquotes, horizontal rules, paragraphs, and line breaks.
+function renderMarkdown(md: string): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+     .replace(/"/g, "&quot;");
+
+  const inlineEsc = (s: string): string =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+     .replace(/"/g, "&quot;");
+
+  const inline = (s: string): string => {
+    // inline code first (avoid re-processing its content)
+    s = s.replace(/`([^`]+)`/g, (_, c) => `<code>${esc(c)}</code>`);
+    s = s.replace(/\*\*([^*]+)\*\*/g, (_, c) => `<strong>${inlineEsc(c)}</strong>`);
+    s = s.replace(/\*([^*]+)\*/g, (_, c) => `<em>${inlineEsc(c)}</em>`);
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, href) =>
+      `<a href="${esc(href)}" target="_blank" rel="noopener">${inlineEsc(text)}</a>`);
+    return s;
+  };
+
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+
+    // Fenced code block
+    if (/^```/.test(line)) {
+      const lang = line.slice(3).trim();
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i]!)) {
+        codeLines.push(esc(lines[i]!));
+        i++;
+      }
+      i++; // consume closing ```
+      const cls = lang ? ` class="language-${esc(lang)}"` : "";
+      out.push(`<pre><code${cls}>${codeLines.join("\n")}</code></pre>`);
+      continue;
+    }
+
+    // Headings
+    const hm = /^(#{1,6})\s+(.*)/.exec(line);
+    if (hm) { out.push(`<h${hm[1]!.length}>${inline(inlineEsc(hm[2]!))}</h${hm[1]!.length}>`); i++; continue; }
+
+    // Horizontal rule
+    if (/^(?:---|\*\*\*|___)\s*$/.test(line)) { out.push("<hr>"); i++; continue; }
+
+    // Blockquote
+    if (/^>/.test(line)) {
+      const bqLines: string[] = [];
+      while (i < lines.length && /^>/.test(lines[i]!)) {
+        bqLines.push(lines[i]!.replace(/^>\s?/, ""));
+        i++;
+      }
+      out.push(`<blockquote>${renderMarkdown(bqLines.join("\n"))}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*]\s/.test(line)) {
+      out.push("<ul>");
+      while (i < lines.length && /^[-*]\s/.test(lines[i]!)) {
+        out.push(`<li>${inline(inlineEsc(lines[i]!.replace(/^[-*]\s/, "")))}</li>`);
+        i++;
+      }
+      out.push("</ul>");
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+\.\s/.test(line)) {
+      out.push("<ol>");
+      while (i < lines.length && /^\d+\.\s/.test(lines[i]!)) {
+        out.push(`<li>${inline(inlineEsc(lines[i]!.replace(/^\d+\.\s/, "")))}</li>`);
+        i++;
+      }
+      out.push("</ol>");
+      continue;
+    }
+
+    // Blank line — paragraph break
+    if (/^\s*$/.test(line)) { i++; continue; }
+
+    // Paragraph: collect until blank line or block-level element
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      !/^\s*$/.test(lines[i]!) &&
+      !/^#{1,6}\s/.test(lines[i]!) &&
+      !/^```/.test(lines[i]!) &&
+      !/^[-*]\s/.test(lines[i]!) &&
+      !/^\d+\.\s/.test(lines[i]!) &&
+      !/^>/.test(lines[i]!) &&
+      !/^(?:---|\*\*\*|___)\s*$/.test(lines[i]!)
+    ) {
+      paraLines.push(lines[i]!);
+      i++;
+    }
+    if (paraLines.length > 0) {
+      out.push(`<p>${inline(inlineEsc(paraLines.join("<br>")))}</p>`);
+    }
+  }
+
+  return out.join("\n");
 }
 
 /** Parse a range string like "24h", "7d", "30d" into milliseconds. */

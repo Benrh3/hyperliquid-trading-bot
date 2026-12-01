@@ -110,6 +110,23 @@ export interface BotMetrics {
   realizedSharpe: number | null;
 }
 
+export interface ResearchEntry {
+  id:            number;
+  entry_date:    string;
+  created_at:    number;
+  kind:          "log" | "essay";
+  title:         string;
+  slug:          string;
+  question:      string | null;
+  method:        string | null;
+  result:        string | null;
+  verdict:       string | null;
+  consequence:   string | null;
+  body:          string | null;
+  supersedes_id: number | null;
+  tags:          string | null;
+}
+
 export class Logger {
   private db: Database.Database;
   private stmtInsertTrade:    Database.Statement;
@@ -125,7 +142,7 @@ export class Logger {
     this.db.pragma("busy_timeout = 5000");
 
     // Load all migrations in order
-    for (const file of ["001_init.sql", "002_funding_matrix.sql", "006_funding_spread_history.sql", "008_trades_bot_id.sql", "009_trades_fees.sql", "010_spread_history_hourly.sql", "012_bot_archive.sql", "013_trades_live.sql"]) {
+    for (const file of ["001_init.sql", "002_funding_matrix.sql", "006_funding_spread_history.sql", "008_trades_bot_id.sql", "009_trades_fees.sql", "010_spread_history_hourly.sql", "012_bot_archive.sql", "013_trades_live.sql", "016_research_log.sql"]) {
       const p = join(process.cwd(), "migrations", file);
       if (existsSync(p)) {
         try { this.db.exec(readFileSync(p, "utf-8")); }
@@ -720,6 +737,62 @@ export class Logger {
     const realizedSharpe = std > 1e-10 ? (mean / std) * Math.sqrt(returns.length) : null;
 
     return { winRate, maxDrawdownPct, realizedSharpe };
+  }
+
+  // ── Research log ─────────────────────────────────────────────────────────
+
+  getResearchTimeline(tag?: string): ResearchEntry[] {
+    if (tag) {
+      return this.db.prepare(`
+        SELECT * FROM research_entries
+        WHERE (',' || tags || ',') LIKE ?
+        ORDER BY entry_date DESC, id DESC
+      `).all(`%,${tag},%`) as ResearchEntry[];
+    }
+    return this.db.prepare(`
+      SELECT * FROM research_entries ORDER BY entry_date DESC, id DESC
+    `).all() as ResearchEntry[];
+  }
+
+  getResearchBySlug(slug: string): ResearchEntry | undefined {
+    return this.db.prepare(
+      `SELECT * FROM research_entries WHERE slug = ?`
+    ).get(slug) as ResearchEntry | undefined;
+  }
+
+  getResearchById(id: number): ResearchEntry | undefined {
+    return this.db.prepare(
+      `SELECT * FROM research_entries WHERE id = ?`
+    ).get(id) as ResearchEntry | undefined;
+  }
+
+  // Returns the entry that supersedes the given id, if one exists.
+  getResearchSupersededBy(id: number): ResearchEntry | undefined {
+    return this.db.prepare(
+      `SELECT * FROM research_entries WHERE supersedes_id = ? LIMIT 1`
+    ).get(id) as ResearchEntry | undefined;
+  }
+
+  getResearchTags(): string[] {
+    const rows = this.db.prepare(
+      `SELECT tags FROM research_entries WHERE tags IS NOT NULL AND tags != ''`
+    ).all() as { tags: string }[];
+    const all = rows.flatMap(r => r.tags.split(",").map(t => t.trim()).filter(Boolean));
+    return [...new Set(all)].sort();
+  }
+
+  insertResearchEntry(entry: Omit<ResearchEntry, "id">): ResearchEntry {
+    const result = this.db.prepare(`
+      INSERT INTO research_entries
+        (entry_date, created_at, kind, title, slug, question, method, result,
+         verdict, consequence, body, supersedes_id, tags)
+      VALUES
+        (@entry_date, @created_at, @kind, @title, @slug, @question, @method, @result,
+         @verdict, @consequence, @body, @supersedes_id, @tags)
+    `).run(entry);
+    return this.db.prepare(
+      `SELECT * FROM research_entries WHERE id = ?`
+    ).get(result.lastInsertRowid) as ResearchEntry;
   }
 
   close(): void {
