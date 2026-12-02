@@ -48,15 +48,56 @@ export const SPOT_LEG_TOKEN_IDS: Record<string, string> = {
 };
 
 /**
- * Earliest candle a spot leg's history should be trusted from. UBTC's first
- * ~11 days after its 2025-02-03 listing contain flat, non-market close
- * prices (confirmed empirically: 6969696 then 7979573 repeating for days,
- * off BTC's real price by 700,000+ bps) — placeholder ticks from a thin new
- * listing, not real trades. Rows before this date must not be loaded.
+ * Maximum plausible basis (spot vs its own perp, same open_time) in bps
+ * before a spot candle is treated as a stale/placeholder tick rather than a
+ * real trade, and excluded.
+ *
+ * Found empirically on UBTC (@142): its first 12 bars after the 2025-02-03
+ * listing (4h candles, 2025-02-03T00:00 through 2025-02-08T08:00) print a
+ * flat close of exactly 6969696 against a BTC perp price around 94k-102k —
+ * a deviation of roughly 670,000-730,000 bps. The next 36 bars
+ * (2025-02-08T12:00 through 2025-02-14T08:00) are flat at 7979573 against
+ * BTC perp 95k-98k — roughly 800,000-830,000 bps. Both are non-market
+ * placeholder ticks from a thin new listing, not real trades: a real BTC
+ * spot/perp basis has never been observed anywhere near 2000bps (20%),
+ * let alone 700,000bps.
+ *
+ * This is deliberately a general sanity bound on ANY symbol's spot-vs-perp
+ * basis, not a UBTC-specific date cutoff — a hardcoded date is not
+ * reproducible and silently goes stale; this threshold re-derives the
+ * exclusion from the data every time it runs, and callers must report what
+ * it excludes (count, dates, values) rather than discard it silently.
  */
-export const SPOT_LEG_BACKFILL_START: Record<string, number> = {
-  BTC: new Date("2025-03-05T00:00:00Z").getTime(),
-};
+export const SPOT_SANITY_MAX_BPS = 2_000;
+
+export interface SanityExclusion {
+  open_time: number;
+  spotClose: number;
+  refClose: number;
+  deviationBps: number;
+}
+
+/**
+ * Flags spot candles whose close deviates from the reference (that
+ * symbol's own perp, same open_time) by more than maxBps. Returns the
+ * excluded bars sorted by open_time — callers must print these (count,
+ * reason, sample values), never drop them without a trace. See
+ * SPOT_SANITY_MAX_BPS for why 2000bps and what triggered it historically.
+ */
+export function findSanityExclusions(
+  spotPx: Map<number, number>,
+  refPx: Map<number, number>,
+  maxBps: number = SPOT_SANITY_MAX_BPS,
+): SanityExclusion[] {
+  const out: SanityExclusion[] = [];
+  for (const [t, spot] of spotPx) {
+    const ref = refPx.get(t);
+    if (ref === undefined || ref === 0) continue;
+    const deviationBps = Math.abs((spot - ref) / ref) * 1e4;
+    if (deviationBps > maxBps) out.push({ open_time: t, spotClose: spot, refClose: ref, deviationBps });
+  }
+  return out.sort((a, b) => a.open_time - b.open_time);
+}
 
 interface SpotMetaLike { tokens: { tokenId: string; index: number }[]; universe: { tokens: number[]; index: number }[]; }
 interface SpotCtxLike { coin: string; }
@@ -107,13 +148,22 @@ export function candleCloseKnownAt(open_time: number, interval: string): number 
 
 export interface FetchedCandle { t: number; o: number; h: number; l: number; c: number; v: number; }
 
+export interface FetchCandlesResult { candles: FetchedCandle[]; malformed: Array<{ t: number; bucketMs: number }>; }
+
 /**
  * Paginates candleSnapshot backward from endTime to startTime for one
  * coin+interval. Canary: HL returns both t (bucket start) and T (bucket
- * end) per candle; every row's T-t MUST equal the interval's millisecond
- * length. A row that fails this is refused — not stored with a potentially
- * wrong open_time — since this project has shipped three separate bugs
- * from exactly this family of timestamp-convention mistake.
+ * end) per candle. Verified live against BTC perp and UBTC spot 4h data:
+ * T is the bucket's closed INCLUSIVE last millisecond, not an exclusive
+ * next-bucket boundary — so T-t equals the interval length MINUS ONE
+ * millisecond on every real candle (e.g. a 4h candle's T-t is
+ * 14,400,000 - 1 = 14,399,999ms), not the interval length itself. A row
+ * that fails even that relaxed check is refused — never stored with a
+ * potentially wrong open_time, since this project has shipped three
+ * separate bugs from exactly this family of timestamp-convention mistake
+ * — but reported via `malformed` rather than aborting the whole fetch, so
+ * one bad row doesn't take down an otherwise-good multi-thousand-row
+ * fetch. Callers must print `malformed`, never drop it silently.
  */
 export async function fetchCandles(
   info: InfoClient,
@@ -121,11 +171,12 @@ export async function fetchCandles(
   interval: string,
   startTime: number,
   endTime: number,
-): Promise<FetchedCandle[]> {
+): Promise<FetchCandlesResult> {
   const intervalMs = INTERVAL_MS[interval];
   if (!intervalMs) throw new Error(`candle-loader: unknown interval "${interval}"`);
 
   const byT = new Map<number, FetchedCandle>();
+  const malformed: Array<{ t: number; bucketMs: number }> = [];
   let cursor = endTime;
 
   while (true) {
@@ -138,11 +189,9 @@ export async function fetchCandles(
       const t = raw["t"] as number;
       const T = raw["T"] as number;
       const bucketMs = T - t;
-      if (bucketMs !== intervalMs) {
-        throw new Error(
-          `candle-loader canary: ${coin} ${interval} candle at t=${new Date(t).toISOString()} ` +
-          `has T-t=${bucketMs}ms, expected ${intervalMs}ms — refusing to store a malformed bucket.`,
-        );
+      if (bucketMs !== intervalMs - 1) {
+        malformed.push({ t, bucketMs });
+        continue; // refused — not stored — but the fetch carries on
       }
       byT.set(t, {
         t,
@@ -156,5 +205,5 @@ export async function fetchCandles(
     cursor = earliest - 1;
   }
 
-  return [...byT.values()].sort((a, b) => a.t - b.t);
+  return { candles: [...byT.values()].sort((a, b) => a.t - b.t), malformed };
 }

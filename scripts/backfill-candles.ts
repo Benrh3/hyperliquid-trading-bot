@@ -13,9 +13,13 @@
 //        perp-spot-carry.ts uses this to validate the 4h basis estimate.
 //   1d — HYPE perp and BTC perp only, for long-range chart display.
 //
-// UBTC's first 11 days after its 2025-02-03 listing contain corrupted,
-// non-market placeholder candles — rows before SPOT_LEG_BACKFILL_START are
-// skipped, never stored.
+// Every spot candle is sanity-checked against that symbol's own perp close
+// at the same open_time (see src/candle-loader.ts findSanityExclusions) —
+// a bar whose basis exceeds SPOT_SANITY_MAX_BPS is a stale/placeholder
+// tick, not a real trade, and is excluded before it's ever written. This
+// is what caught UBTC's first 11 days after its 2025-02-03 listing. Every
+// exclusion is printed below (count, reason, sample values) — never
+// dropped silently.
 //
 // Usage:
 //   npx tsx scripts/backfill-candles.ts
@@ -24,7 +28,10 @@
 import Database from "better-sqlite3";
 import { resolve } from "path";
 import { HttpTransport, InfoClient } from "@nktkas/hyperliquid";
-import { fetchCandles, resolveCoinId, SPOT_LEG_BACKFILL_START, type Market } from "../src/candle-loader.js";
+import {
+  fetchCandles, resolveCoinId, findSanityExclusions, SPOT_SANITY_MAX_BPS,
+  type Market, type FetchedCandle,
+} from "../src/candle-loader.js";
 
 const DB_PATH = process.env["DB_PATH"] ?? resolve(process.cwd(), "data/bot.db");
 
@@ -79,6 +86,12 @@ async function main(): Promise<void> {
   const info = new InfoClient({ transport: new HttpTransport({ isTestnet: false }) });
   const [spotMeta, spotCtxs] = await info.spotMetaAndAssetCtxs();
 
+  // Perp candles fetched so far this run, keyed by "symbol:interval" — the
+  // reference series the matching spot job's sanity check compares against.
+  // Relies on JOBS listing each symbol's perp job before its spot job at
+  // the same interval (true above; asserted defensively below).
+  const perpByKey = new Map<string, FetchedCandle[]>();
+
   for (const job of JOBS) {
     const coin = resolveCoinId(job.symbol, job.market, spotMeta, spotCtxs);
     if (!coin) {
@@ -86,20 +99,49 @@ async function main(): Promise<void> {
       continue;
     }
 
-    const skipBefore = job.market === "spot" ? SPOT_LEG_BACKFILL_START[job.symbol] : undefined;
-    const startTime = skipBefore ?? 0;
+    console.log(`Fetching ${job.symbol} ${job.market} ${job.interval} (coin=${coin})...`);
 
-    console.log(`Fetching ${job.symbol} ${job.market} ${job.interval} (coin=${coin})${skipBefore ? ` from ${new Date(skipBefore).toISOString()}` : ""}...`);
-
-    let candles;
+    let candles: FetchedCandle[];
     try {
-      candles = await fetchCandles(info, coin, job.interval, startTime, Date.now());
+      const result = await fetchCandles(info, coin, job.interval, 0, Date.now());
+      candles = result.candles;
+      if (result.malformed.length > 0) {
+        console.warn(`  REFUSED ${result.malformed.length} malformed bucket(s) (T-t didn't match ${job.interval}): ${result.malformed.map((m) => `${new Date(m.t).toISOString()} (${m.bucketMs}ms)`).join(", ")}`);
+      }
     } catch (e) {
       console.error(`  FAILED: ${(e as Error).message}`);
       continue;
     }
 
-    const tx = db.transaction((rows: typeof candles) => {
+    if (job.market === "perp") {
+      perpByKey.set(`${job.symbol}:${job.interval}`, candles);
+    }
+
+    let toWrite = candles;
+    if (job.market === "spot") {
+      const refCandles = perpByKey.get(`${job.symbol}:${job.interval}`);
+      if (!refCandles) {
+        console.warn(`  WARNING: no ${job.symbol} perp ${job.interval} fetched yet this run — cannot sanity-check this spot leg. Put the perp job earlier in JOBS.`);
+      } else {
+        const spotPx = new Map(candles.map((c) => [c.t, c.c]));
+        const refPx  = new Map(refCandles.map((c) => [c.t, c.c]));
+        const excluded = findSanityExclusions(spotPx, refPx);
+        if (excluded.length > 0) {
+          const from = new Date(excluded[0]!.open_time).toISOString();
+          const to   = new Date(excluded[excluded.length - 1]!.open_time).toISOString();
+          console.log(`  EXCLUDED ${excluded.length} bar(s), ${from} -> ${to}: basis vs ${job.symbol} perp exceeded ${SPOT_SANITY_MAX_BPS}bps (stale/placeholder tick, not a real trade).`);
+          const sample = excluded.slice(0, 3);
+          for (const ex of sample) {
+            console.log(`    ${new Date(ex.open_time).toISOString()}  spot=${ex.spotClose}  perp=${ex.refClose}  deviation=${ex.deviationBps.toFixed(0)}bps`);
+          }
+          if (excluded.length > sample.length) console.log(`    ... and ${excluded.length - sample.length} more`);
+          const excludedTimes = new Set(excluded.map((ex) => ex.open_time));
+          toWrite = candles.filter((c) => !excludedTimes.has(c.t));
+        }
+      }
+    }
+
+    const tx = db.transaction((rows: typeof toWrite) => {
       for (const c of rows) {
         upsert.run({
           symbol: job.symbol, market: job.market, interval: job.interval,
@@ -107,15 +149,15 @@ async function main(): Promise<void> {
         });
       }
     });
-    tx(candles);
+    tx(toWrite);
 
-    if (candles.length === 0) {
+    if (toWrite.length === 0) {
       console.log(`  -> 0 rows`);
       continue;
     }
-    const earliest = candles[0]!.t;
-    const latest   = candles[candles.length - 1]!.t;
-    console.log(`  -> ${candles.length} rows (${new Date(earliest).toISOString()} -> ${new Date(latest).toISOString()})`);
+    const earliest = toWrite[0]!.t;
+    const latest   = toWrite[toWrite.length - 1]!.t;
+    console.log(`  -> ${toWrite.length} rows (${new Date(earliest).toISOString()} -> ${new Date(latest).toISOString()})`);
 
     if (job.symbol === "BTC" && job.market === "perp" && job.interval === "1d" && earliest > BTC_FUNDING_START) {
       console.warn(`  WARNING: BTC perp 1d only reaches ${new Date(earliest).toISOString()}, expected to cover funding history back to ${new Date(BTC_FUNDING_START).toISOString()}.`);

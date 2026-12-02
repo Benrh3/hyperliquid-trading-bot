@@ -34,7 +34,10 @@
 //   its constituent hours) is dropped whole rather than partially summed.
 //   BTC's spot leg is UBTC (Hyperliquid has no native BTC spot market) —
 //   see src/candle-loader.ts for the liquidity and custody caveats that
-//   come with that choice.
+//   come with that choice. Every spot leg is re-validated here against its
+//   own perp close (src/candle-loader.ts findSanityExclusions) before use —
+//   defense in depth against stale rows written by an older backfill run —
+//   and coverage/exclusions are printed explicitly, never silent.
 //
 // Usage:
 //   npx tsx scripts/perp-spot-carry.ts
@@ -42,7 +45,7 @@
 
 import Database from "better-sqlite3";
 import { resolve } from "path";
-import { INTERVAL_MS } from "../src/candle-loader.js";
+import { INTERVAL_MS, findSanityExclusions, SPOT_SANITY_MAX_BPS } from "../src/candle-loader.js";
 
 const DB_PATH    = process.env["DB_PATH"] ?? resolve(process.cwd(), "data/bot.db");
 const NOTIONAL   = 1_000;        // $1,000 per side
@@ -165,6 +168,35 @@ function loadCloses(symbol: string, market: string, interval: string): Map<numbe
   return new Map(rows.map(r => [r.open_time, r.close]));
 }
 
+/**
+ * Re-validates a spot leg against its own perp at read time — defense in
+ * depth against stale/placeholder candles reaching the analysis even if
+ * they slipped past scripts/backfill-candles.ts's own filter (e.g. rows
+ * written by an older backfill run). Prints what it drops; never silent.
+ * Returns a spotPx map with any flagged bars removed.
+ */
+function reportAndFilterExclusions(
+  label: string,
+  spotPx: Map<number, number>,
+  perpPx: Map<number, number>,
+): Map<number, number> {
+  const excluded = findSanityExclusions(spotPx, perpPx);
+  if (excluded.length === 0) return spotPx;
+
+  const from = isoH(excluded[0]!.open_time);
+  const to   = isoH(excluded[excluded.length - 1]!.open_time);
+  console.log(`  EXCLUDED ${excluded.length} ${label} bar(s), ${from} → ${to}: basis exceeded ${SPOT_SANITY_MAX_BPS}bps (stale/placeholder tick, not a real trade).`);
+  for (const ex of excluded.slice(0, 3)) {
+    console.log(`    ${isoH(ex.open_time)}  spot=${ex.spotClose}  perp=${ex.refClose}  deviation=${ex.deviationBps.toFixed(0)}bps`);
+  }
+  if (excluded.length > 3) console.log(`    ... and ${excluded.length - 3} more`);
+
+  const excludedTimes = new Set(excluded.map(e => e.open_time));
+  const filtered = new Map<number, number>();
+  for (const [t, px] of spotPx) if (!excludedTimes.has(t)) filtered.set(t, px);
+  return filtered;
+}
+
 /** Aligns perp+spot closes by open_time. A bucket missing either side is excluded, never zero-filled. */
 function alignBasis(perpPx: Map<number, number>, spotPx: Map<number, number>): BasisBar[] {
   const out: BasisBar[] = [];
@@ -213,7 +245,7 @@ function printBasisSection(symbol: string, rows: Array<{ hour_ts: number; rate: 
   console.log(`  ── Basis (HL perp vs HL spot leg — read from candles table) ─────────`);
 
   const perp4h = loadCloses(symbol, "perp", "4h");
-  const spot4h = loadCloses(symbol, "spot", "4h");
+  let   spot4h = loadCloses(symbol, "spot", "4h");
   if (perp4h.size === 0 || spot4h.size === 0) {
     console.log(`  No 4h candle data for ${symbol} in the candles table.`);
     console.log(`  Run scripts/backfill-candles.ts first.`);
@@ -221,8 +253,12 @@ function printBasisSection(symbol: string, rows: Array<{ hour_ts: number; rate: 
     return;
   }
 
+  spot4h = reportAndFilterExclusions("4h", spot4h, perp4h);
+
   const basis4h  = alignBasis(perp4h, spot4h);
   const result4h = basisPnlOverWindow(basis4h);
+  const coveragePct = (basis4h.length / perp4h.size * 100).toFixed(1);
+  console.log(`  4h coverage: ${basis4h.length.toLocaleString()}/${perp4h.size.toLocaleString()} perp bars have a matching spot close (${coveragePct}%)`);
   if (!result4h) {
     console.log(`  Insufficient aligned 4h coverage (${basis4h.length} bars) — skipped.`);
     console.log(``);
@@ -266,15 +302,19 @@ function printBasisSection(symbol: string, rows: Array<{ hour_ts: number; rate: 
 
   // ── Validation: does 4h sampling agree with 1h, over 1h's own coverage window? ──
   const perp1h = loadCloses(symbol, "perp", "1h");
-  const spot1h = loadCloses(symbol, "spot", "1h");
+  let   spot1h = loadCloses(symbol, "spot", "1h");
   if (perp1h.size === 0 || spot1h.size === 0) {
     console.log(`  (No 1h candle data — skipping 4h-vs-1h validation.)`);
     console.log(``);
     return;
   }
 
+  spot1h = reportAndFilterExclusions("1h", spot1h, perp1h);
+
   const basis1h  = alignBasis(perp1h, spot1h);
   const result1h = basisPnlOverWindow(basis1h);
+  const coverage1hPct = (basis1h.length / perp1h.size * 100).toFixed(1);
+  console.log(`  1h coverage: ${basis1h.length.toLocaleString()}/${perp1h.size.toLocaleString()} perp bars have a matching spot close (${coverage1hPct}%)`);
   if (!result1h) {
     console.log(`  (Insufficient 1h coverage (${basis1h.length} bars) — skipping validation.)`);
     console.log(``);
