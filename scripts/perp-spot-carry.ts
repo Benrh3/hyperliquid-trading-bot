@@ -21,16 +21,20 @@
 //   Missing hours are data-quality gaps; treating them as zero-funding hours
 //   understates the true annualised rate.
 //
-// Basis P&L (changes 1–2): HL perp vs HL spot, fetched live via
-//   candleSnapshot() at run time — not persisted, not read from the local
-//   DB.  HYPE only: BTC has no verified canonical spot tokenId in
-//   CANONICAL_SPOT_TOKEN_IDS (src/market/poller.ts), and HL spot listings
-//   are permissionless, so this script refuses to guess a BTC spot pair by
-//   display name rather than silently substituting one. The funding-only
-//   sections (monthly P&L, worst-window, histogram) are unchanged by this;
-//   the Basis section adds entry→exit basis P&L (change 1) and a
-//   basis-inclusive mark-to-market worst-window figure (change 2) alongside
-//   them, for coins where a verified spot pair exists.
+// Basis P&L (changes 1–2): read from the `candles` table (migration 018),
+//   populated on the server by scripts/backfill-candles.ts — NOT fetched
+//   live. 4h is the analysis resolution: it reaches full history for both
+//   legs on both coins (HYPE perp/spot since ~Nov 2024, BTC perp since at
+//   least Aug 2024, UBTC spot since Feb 2025 — the real constraint on BTC
+//   basis coverage). 1h candles are only available for HL's trailing
+//   ~208-day candleSnapshot row cap, so they're used purely to validate the
+//   4h estimate, not as the primary series — see src/candle-loader.ts.
+//   Hours/bars without both a perp and spot close are excluded from every
+//   sum, never zero-filled; a partial funding bucket (missing even one of
+//   its constituent hours) is dropped whole rather than partially summed.
+//   BTC's spot leg is UBTC (Hyperliquid has no native BTC spot market) —
+//   see src/candle-loader.ts for the liquidity and custody caveats that
+//   come with that choice.
 //
 // Usage:
 //   npx tsx scripts/perp-spot-carry.ts
@@ -38,8 +42,7 @@
 
 import Database from "better-sqlite3";
 import { resolve } from "path";
-import { HttpTransport, InfoClient } from "@nktkas/hyperliquid";
-import { resolveSpotPair } from "../src/market/poller.js";
+import { INTERVAL_MS } from "../src/candle-loader.js";
 
 const DB_PATH    = process.env["DB_PATH"] ?? resolve(process.cwd(), "data/bot.db");
 const NOTIONAL   = 1_000;        // $1,000 per side
@@ -59,10 +62,10 @@ const db = new Database(DB_PATH, { readonly: true });
 
 function rollingWorst(
   rates: number[],
-  windowHours: number,
+  window: number,
 ): { worst: number; fromIdx: number; toIdx: number } {
   if (rates.length === 0) return { worst: 0, fromIdx: 0, toIdx: 0 };
-  const W = Math.min(windowHours, rates.length);
+  const W = Math.min(window, rates.length);
 
   let windowSum = 0;
   for (let i = 0; i < W; i++) windowSum += rates[i]!;
@@ -107,14 +110,15 @@ function pp(v: number, w = 9): string {
   return ((v >= 0 ? "+" : "") + v.toFixed(2) + "%").padStart(w);
 }
 
-// Annualise against total capital using observed-hour denominator (change 3+5).
-// grossSum: sum of hourly rates over the slice
-// observedHours: number of rows in the slice (not calendar hours)
-// Returns annualised gross funding yield as % of total capital.
-function annualise(grossSum: number, observedHours: number): number {
-  if (observedHours === 0) return 0;
-  const avgHourlyRate = grossSum / observedHours;
-  return avgHourlyRate * (365 * 24) * (NOTIONAL / TOTAL_CAPITAL) * 100;
+// Annualise against total capital using an observed-bucket denominator
+// (changes 3+5). bucketHours lets the same helper serve both the 1h
+// funding series and the 4h basis series without misreading a bar count as
+// an hour count.
+function annualise(grossSum: number, observedBuckets: number, bucketHours = 1): number {
+  if (observedBuckets === 0) return 0;
+  const avgBucketRate = grossSum / observedBuckets;
+  const bucketsPerYear = (365 * 24) / bucketHours;
+  return avgBucketRate * bucketsPerYear * (NOTIONAL / TOTAL_CAPITAL) * 100;
 }
 
 // Slice rows to the most recent N calendar months from the last row's timestamp.
@@ -149,132 +153,148 @@ function gapCount(ts: number[]): number {
 
 // ── Basis (changes 1–2) ───────────────────────────────────────────────────────
 
-const CANDLE_CAP = 5_000; // HL candleSnapshot record cap per request
+interface CandleClose { open_time: number; close: number; }
+interface BasisBar { open_time: number; basisPct: number; }
 
-interface BasisPoint { hour_ts: number; perp: number; spot: number; basisPct: number; }
+function loadCloses(symbol: string, market: string, interval: string): Map<number, number> {
+  const rows = db.prepare(`
+    SELECT open_time, close FROM candles
+    WHERE symbol = ? AND market = ? AND interval = ?
+    ORDER BY open_time ASC
+  `).all(symbol, market, interval) as CandleClose[];
+  return new Map(rows.map(r => [r.open_time, r.close]));
+}
 
-/** Paginate candleSnapshot backwards from endTime down to startTime. Keyed by candle open-time (= hour_ts convention). */
-async function fetchHourlyCandles(
-  info: InfoClient,
-  coin: string,
-  startTime: number,
-  endTime: number,
-): Promise<Map<number, number>> {
-  const out = new Map<number, number>();
-  let cursor = endTime;
-
-  while (true) {
-    const res = await info.candleSnapshot({
-      coin, interval: "1h" as any, startTime, endTime: cursor,
-    }) as Array<{ t: number; c: string }>;
-    if (!res || res.length === 0) break;
-
-    res.sort((a, b) => a.t - b.t);
-    for (const c of res) out.set(c.t, Number(c.c));
-
-    const earliest = res[0]!.t;
-    if (earliest <= startTime || res.length < CANDLE_CAP) break;
-    cursor = earliest - 1;
+/** Aligns perp+spot closes by open_time. A bucket missing either side is excluded, never zero-filled. */
+function alignBasis(perpPx: Map<number, number>, spotPx: Map<number, number>): BasisBar[] {
+  const out: BasisBar[] = [];
+  for (const [t, perp] of perpPx) {
+    const spot = spotPx.get(t);
+    if (spot === undefined || spot === 0) continue;
+    out.push({ open_time: t, basisPct: (perp - spot) / spot });
   }
+  out.sort((a, b) => a.open_time - b.open_time);
   return out;
 }
 
-function buildBasisSeries(
-  rows: Array<{ hour_ts: number }>,
-  perpPx: Map<number, number>,
-  spotPx: Map<number, number>,
-): BasisPoint[] {
-  const out: BasisPoint[] = [];
-  for (const r of rows) {
-    const perp = perpPx.get(r.hour_ts);
-    const spot = spotPx.get(r.hour_ts);
-    if (perp === undefined || spot === undefined || spot === 0) continue;
-    out.push({ hour_ts: r.hour_ts, perp, spot, basisPct: (perp - spot) / spot });
-  }
-  return out;
+function basisPnlOverWindow(bars: BasisBar[]): { entry: BasisBar; exit: BasisBar; pnl: number } | null {
+  if (bars.length < 2) return null;
+  const entry = bars[0]!, exit = bars[bars.length - 1]!;
+  return { entry, exit, pnl: (entry.basisPct - exit.basisPct) * NOTIONAL };
 }
 
 /**
- * Resolves coin's HL spot pair via the same verified-tokenId logic the
- * poller uses (resolveSpotPair), then fetches perp + spot hourly candles
- * and aligns them to `rows` by hour_ts. Returns null — with a loud
- * explanation, never a silent skip — when no verified spot pair exists.
+ * Aggregates hourly funding into bucketMs-wide buckets aligned to
+ * bucketStarts. A bucket is included only if ALL of its constituent hours
+ * have a settled_funding row — a partial bucket is dropped whole, never
+ * summed with its missing hours treated as zero.
  */
-async function fetchBasisSeries(
-  info: InfoClient,
-  spotMeta: Parameters<typeof resolveSpotPair>[1],
-  spotCtxs: Parameters<typeof resolveSpotPair>[2],
-  coin: string,
+function aggregateFunding(
   rows: Array<{ hour_ts: number; rate: number }>,
-): Promise<BasisPoint[] | null> {
-  const { ctx } = resolveSpotPair(coin, spotMeta, spotCtxs);
-  if (!ctx) {
-    console.log(`  ⚠ BASIS SKIPPED for ${coin}: no verified canonical HL spot pair.`);
-    console.log(`    CANONICAL_SPOT_TOKEN_IDS (src/market/poller.ts) has no entry for ${coin}.`);
-    console.log(`    HL spot listings are permissionless — resolving a pair by display name`);
-    console.log(`    risks picking an imposter token, so this script refuses to guess.`);
-    console.log(`    Add a verified tokenId there (see tokenDetails) before extending basis to ${coin}.`);
-    console.log(``);
-    return null;
+  bucketStarts: number[],
+  bucketMs: number,
+): Map<number, number> {
+  const rateByHour = new Map(rows.map(r => [r.hour_ts, r.rate]));
+  const hoursPerBucket = bucketMs / HOUR_MS;
+  const out = new Map<number, number>();
+  for (const start of bucketStarts) {
+    let sum = 0, complete = true;
+    for (let h = 0; h < hoursPerBucket; h++) {
+      const rate = rateByHour.get(start + h * HOUR_MS);
+      if (rate === undefined) { complete = false; break; }
+      sum += rate;
+    }
+    if (complete) out.set(start, sum);
   }
-  if (rows.length === 0) return null;
-
-  const startTime = rows[0]!.hour_ts;
-  const endTime    = rows[rows.length - 1]!.hour_ts + HOUR_MS;
-  console.log(`  Fetching HL candles for basis — perp ${coin}, spot ${ctx.coin}...`);
-
-  const [perpPx, spotPx] = await Promise.all([
-    fetchHourlyCandles(info, coin, startTime, endTime),
-    fetchHourlyCandles(info, ctx.coin, startTime, endTime),
-  ]);
-
-  const series = buildBasisSeries(rows, perpPx, spotPx);
-  const pct = rows.length > 0 ? (series.length / rows.length * 100).toFixed(1) : "0.0";
-  console.log(`  Basis coverage: ${series.length}/${rows.length} hours (${pct}%)`);
-  console.log(``);
-  return series;
+  return out;
 }
 
-function printBasisSection(series: BasisPoint[], rows: Array<{ hour_ts: number; rate: number }>): void {
-  if (series.length < 2) {
-    console.log(`  ── Basis (HL perp vs HL spot) ──────────────────────────────────────`);
-    console.log(`  Insufficient aligned candle coverage (${series.length} hours) — skipped.`);
+function printBasisSection(symbol: string, rows: Array<{ hour_ts: number; rate: number }>): void {
+  console.log(`  ── Basis (HL perp vs HL spot leg — read from candles table) ─────────`);
+
+  const perp4h = loadCloses(symbol, "perp", "4h");
+  const spot4h = loadCloses(symbol, "spot", "4h");
+  if (perp4h.size === 0 || spot4h.size === 0) {
+    console.log(`  No 4h candle data for ${symbol} in the candles table.`);
+    console.log(`  Run scripts/backfill-candles.ts first.`);
     console.log(``);
     return;
   }
 
-  const entry = series[0]!;
-  const exit  = series[series.length - 1]!;
-  const basisPnlFull = (entry.basisPct - exit.basisPct) * NOTIONAL;
-
-  console.log(`  ── Basis (HL perp vs HL spot) ──────────────────────────────────────`);
-  console.log(`  Entry: ${isoH(entry.hour_ts)}  perp ${entry.perp.toFixed(4)}  spot ${entry.spot.toFixed(4)}  basis ${(entry.basisPct * 1e4).toFixed(1)}bps`);
-  console.log(`  Exit:  ${isoH(exit.hour_ts)}  perp ${exit.perp.toFixed(4)}  spot ${exit.spot.toFixed(4)}  basis ${(exit.basisPct * 1e4).toFixed(1)}bps`);
-  console.log(`  Basis P&L (entry→exit, full window):          ${pf(basisPnlFull)}`);
-
-  // Mark-to-market through the hold (change 2): hour-over-hour basis delta
-  // added to funding, so worst-window reflects unrealized basis swings too.
-  const rateByTs = new Map(rows.map(r => [r.hour_ts, r.rate]));
-  const combined: number[] = [];
-  const combinedTs: number[] = [];
-  for (let i = 0; i < series.length; i++) {
-    const rate = rateByTs.get(series[i]!.hour_ts) ?? 0;
-    const basisDelta = i === 0 ? 0 : (series[i - 1]!.basisPct - series[i]!.basisPct);
-    combined.push(rate + basisDelta);
-    combinedTs.push(series[i]!.hour_ts);
+  const basis4h  = alignBasis(perp4h, spot4h);
+  const result4h = basisPnlOverWindow(basis4h);
+  if (!result4h) {
+    console.log(`  Insufficient aligned 4h coverage (${basis4h.length} bars) — skipped.`);
+    console.log(``);
+    return;
   }
 
-  const combinedSum = combined.reduce((s, r) => s + r, 0);
-  const combinedPnl = combinedSum * NOTIONAL;
-  const annuCombined = annualise(combinedSum, combined.length);
-  console.log(`  Total P&L (funding + basis, full window):     ${pf(combinedPnl)}   annualised ${pp(annuCombined)}`);
+  console.log(`  4h analysis window: ${isoH(result4h.entry.open_time)} → ${isoH(result4h.exit.open_time)}  (${basis4h.length.toLocaleString()} bars)`);
+  console.log(`  Entry basis: ${(result4h.entry.basisPct * 1e4).toFixed(1)}bps   Exit basis: ${(result4h.exit.basisPct * 1e4).toFixed(1)}bps`);
+  console.log(`  Basis P&L (entry→exit, full 4h-covered window):  ${pf(result4h.pnl)}`);
 
-  const cw30 = rollingWorst(combined, 30 * 24);
-  const cw90 = rollingWorst(combined, 90 * 24);
-  console.log(`  Worst 30-day window (mark-to-market, incl. basis): ${pf(cw30.worst)}`);
-  if (combinedTs[cw30.fromIdx]) console.log(`    ${isoH(combinedTs[cw30.fromIdx]!)} → ${isoH(combinedTs[cw30.toIdx]!)}`);
-  console.log(`  Worst 90-day window (mark-to-market, incl. basis): ${pf(cw90.worst)}`);
-  if (combinedTs[cw90.fromIdx]) console.log(`    ${isoH(combinedTs[cw90.fromIdx]!)} → ${isoH(combinedTs[cw90.toIdx]!)}`);
+  // Mark-to-market through the hold (change 2): 4h-aggregated funding + 4h basis delta.
+  const funding4h = aggregateFunding(rows, basis4h.map(b => b.open_time), INTERVAL_MS["4h"]!);
+  const combined: number[] = [];
+  const combinedTs: number[] = [];
+  for (let i = 0; i < basis4h.length; i++) {
+    const bar  = basis4h[i]!;
+    const fund = funding4h.get(bar.open_time);
+    if (fund === undefined) continue; // partial/missing bucket — excluded, not zero-filled
+    const basisDelta = i === 0 ? 0 : (basis4h[i - 1]!.basisPct - bar.basisPct);
+    combined.push(fund + basisDelta);
+    combinedTs.push(bar.open_time);
+  }
+
+  if (combined.length > 0) {
+    const combinedSum = combined.reduce((s, r) => s + r, 0);
+    const annuCombined = annualise(combinedSum, combined.length, 4);
+    console.log(`  Total P&L (funding + basis, mark-to-market, ${combined.length.toLocaleString()} complete 4h buckets): ${pf(combinedSum * NOTIONAL)}   annualised ${pp(annuCombined)}`);
+
+    const window30d = Math.round(30 * 24 / 4);
+    const window90d = Math.round(90 * 24 / 4);
+    const cw30 = rollingWorst(combined, window30d);
+    const cw90 = rollingWorst(combined, window90d);
+    console.log(`  Worst 30-day window (mark-to-market, incl. basis): ${pf(cw30.worst)}`);
+    if (combinedTs[cw30.fromIdx] !== undefined) console.log(`    ${isoH(combinedTs[cw30.fromIdx]!)} → ${isoH(combinedTs[cw30.toIdx]!)}`);
+    console.log(`  Worst 90-day window (mark-to-market, incl. basis): ${pf(cw90.worst)}`);
+    if (combinedTs[cw90.fromIdx] !== undefined) console.log(`    ${isoH(combinedTs[cw90.fromIdx]!)} → ${isoH(combinedTs[cw90.toIdx]!)}`);
+  } else {
+    console.log(`  No complete 4h funding+basis buckets — mark-to-market skipped.`);
+  }
+  console.log(``);
+
+  // ── Validation: does 4h sampling agree with 1h, over 1h's own coverage window? ──
+  const perp1h = loadCloses(symbol, "perp", "1h");
+  const spot1h = loadCloses(symbol, "spot", "1h");
+  if (perp1h.size === 0 || spot1h.size === 0) {
+    console.log(`  (No 1h candle data — skipping 4h-vs-1h validation.)`);
+    console.log(``);
+    return;
+  }
+
+  const basis1h  = alignBasis(perp1h, spot1h);
+  const result1h = basisPnlOverWindow(basis1h);
+  if (!result1h) {
+    console.log(`  (Insufficient 1h coverage (${basis1h.length} bars) — skipping validation.)`);
+    console.log(``);
+    return;
+  }
+
+  // Restrict the 4h series to the exact window 1h covers, for a fair comparison.
+  const window4hSame  = basis4h.filter(b => b.open_time >= result1h.entry.open_time && b.open_time <= result1h.exit.open_time);
+  const result4hSame   = basisPnlOverWindow(window4hSame);
+
+  console.log(`  ── Validation: 4h sampling vs 1h, over 1h's coverage window ──────────`);
+  console.log(`  Window: ${isoH(result1h.entry.open_time)} → ${isoH(result1h.exit.open_time)}`);
+  if (result4hSame) {
+    const diffBps = (result4hSame.pnl - result1h.pnl) / NOTIONAL * 1e4;
+    console.log(`  Basis P&L at 4h (same window):  ${pf(result4hSame.pnl)}  (${window4hSame.length} bars)`);
+    console.log(`  Basis P&L at 1h (same window):  ${pf(result1h.pnl)}  (${basis1h.length} bars)`);
+    console.log(`  Difference: ${diffBps >= 0 ? "+" : ""}${diffBps.toFixed(2)}bps of notional`);
+  } else {
+    console.log(`  Not enough 4h bars inside the 1h window to compare.`);
+  }
   console.log(``);
 }
 
@@ -357,11 +377,7 @@ function printHistogram(rates: number[]): void {
 
 // ── Core analysis ─────────────────────────────────────────────────────────────
 
-function analyse(
-  rows: Array<{ hour_ts: number; rate: number }>,
-  coin: string,
-  basisSeries: BasisPoint[] | null,
-): void {
+function analyse(rows: Array<{ hour_ts: number; rate: number }>, coin: string): void {
   if (rows.length < 100) {
     console.log(`  Insufficient data (${rows.length} rows). Run refresh-settled-funding.ts first.`);
     return;
@@ -392,7 +408,6 @@ function analyse(
   const grossPnl  = grossSum * NOTIONAL;
   const netPnl    = grossPnl - roundTrip;
   const annuGross = annualise(grossSum, rates.length);
-  const annuNet   = annualise(grossSum - roundTrip / NOTIONAL, rates.length);
 
   // ── Trailing windows (change 4) ────────────────────────────────────────
   function trailingAnnu(months: number): string {
@@ -497,16 +512,13 @@ function analyse(
   console.log(``);
 
   // ── Basis (changes 1–2) ────────────────────────────────────────────────
-  if (basisSeries) printBasisSection(basisSeries, rows);
+  printBasisSection(coin, rows);
 
   // ── Histogram (change 6) ───────────────────────────────────────────────
   printHistogram(rates);
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
-
-const info = new InfoClient({ transport: new HttpTransport({ isTestnet: false }) });
-const [spotMeta, spotCtxs] = await info.spotMetaAndAssetCtxs();
 
 for (const coin of COINS) {
   console.log(`\n${"═".repeat(70)}`);
@@ -520,8 +532,7 @@ for (const coin of COINS) {
     ORDER BY hour_ts ASC
   `).all(coin) as Array<{ hour_ts: number; rate: number }>;
 
-  const basisSeries = await fetchBasisSeries(info, spotMeta, spotCtxs, coin, rows);
-  analyse(rows, coin, basisSeries);
+  analyse(rows, coin);
 }
 
 console.log(`\n${"═".repeat(70)}`);

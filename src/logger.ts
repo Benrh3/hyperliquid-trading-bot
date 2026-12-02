@@ -143,7 +143,7 @@ export class Logger {
     this.db.pragma("busy_timeout = 5000");
 
     // Load all migrations in order
-    for (const file of ["001_init.sql", "002_funding_matrix.sql", "006_funding_spread_history.sql", "008_trades_bot_id.sql", "009_trades_fees.sql", "010_spread_history_hourly.sql", "012_bot_archive.sql", "013_trades_live.sql", "016_research_log.sql", "017_research_log_add_plain_terms.sql"]) {
+    for (const file of ["001_init.sql", "002_funding_matrix.sql", "006_funding_spread_history.sql", "008_trades_bot_id.sql", "009_trades_fees.sql", "010_spread_history_hourly.sql", "012_bot_archive.sql", "013_trades_live.sql", "016_research_log.sql", "017_research_log_add_plain_terms.sql", "018_candles.sql"]) {
       const p = join(process.cwd(), "migrations", file);
       if (existsSync(p)) {
         try { this.db.exec(readFileSync(p, "utf-8")); }
