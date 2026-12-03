@@ -143,7 +143,7 @@ export class Logger {
     this.db.pragma("busy_timeout = 5000");
 
     // Load all migrations in order
-    for (const file of ["001_init.sql", "002_funding_matrix.sql", "006_funding_spread_history.sql", "008_trades_bot_id.sql", "009_trades_fees.sql", "010_spread_history_hourly.sql", "012_bot_archive.sql", "013_trades_live.sql", "016_research_log.sql", "017_research_log_add_plain_terms.sql", "018_candles.sql"]) {
+    for (const file of ["001_init.sql", "002_funding_matrix.sql", "006_funding_spread_history.sql", "008_trades_bot_id.sql", "009_trades_fees.sql", "010_spread_history_hourly.sql", "012_bot_archive.sql", "013_trades_live.sql", "015_settled_funding.sql", "016_research_log.sql", "017_research_log_add_plain_terms.sql", "018_candles.sql"]) {
       const p = join(process.cwd(), "migrations", file);
       if (existsSync(p)) {
         try { this.db.exec(readFileSync(p, "utf-8")); }
@@ -337,6 +337,19 @@ export class Logger {
       "SELECT COUNT(*) as cnt, COALESCE(SUM(pnl), 0) as pnl FROM trades WHERE strategy = ? AND coin = ? AND success = 1 AND pnl IS NOT NULL",
     ).get(strategy, coin) as { cnt: number; pnl: number };
     return { tradeCount: row.cnt, realisedPnl: row.pnl };
+  }
+
+  /**
+   * Settled hourly funding rate for one venue+coin+hour, or null if HL/dYdX
+   * hasn't settled that hour yet (or scripts/refresh-settled-funding.ts
+   * hasn't caught up). Never guesses from a predicted/live rate — the
+   * caller (CrossVenueFundingBasis) must wait rather than substitute one.
+   */
+  getSettledFundingRate(venue: string, coin: string, hourTs: number): number | null {
+    const row = this.db.prepare(
+      "SELECT rate FROM settled_funding WHERE venue = ? AND coin = ? AND hour_ts = ?",
+    ).get(venue, coin, hourTs) as { rate: number } | undefined;
+    return row ? row.rate : null;
   }
 
   /**

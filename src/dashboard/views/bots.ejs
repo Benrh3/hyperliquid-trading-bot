@@ -484,6 +484,14 @@
     if (h < 24)  return h + 'h ago';
     return Math.floor(h / 24) + 'd ago';
   }
+  // Absolute UTC timestamp + relative age — honesty about staleness is the
+  // whole point here, so both the exact hour and "how old" are shown, never
+  // just one or the other.
+  function fmtSettledThrough(ts) {
+    if (!ts) return 'not yet';
+    var d = new Date(ts).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    return d + ' (' + timeAgo(ts) + ')';
+  }
   function timeSince(ts) {
     var s = Math.floor((Date.now() - ts) / 1000);
     var h = Math.floor(s / 3600);
@@ -658,7 +666,9 @@
       + '<div class="bc-row"><span class="bc-lbl">Spread<span style="font-size:9px;color:var(--muted);margin-left:3px">/hr</span></span><span class="bc-val ' + spreadClr + '">' + (spread >= 0 ? '+' : '') + spreadPct + '%</span></div>'
       + '<div class="bc-row"><span class="bc-lbl">Spread (ann.)</span><span class="bc-val ' + spreadClr + '">' + (spread >= 0 ? '+' : '') + (spread * 8760 * 100).toFixed(1) + '%</span></div>'
       + '<div class="bc-divider"></div>'
-      + '<div class="bc-row"><span class="bc-lbl">Net P&amp;L</span><span class="bc-val ' + pnlCls(netPnl) + '">' + fmtPnl(netPnl) + '</span></div>'
+      + '<div class="bc-row"><span class="bc-lbl">Net P&amp;L (settled)</span><span class="bc-val ' + pnlCls(netPnl) + '">' + fmtPnl(netPnl) + '</span></div>'
+      + '<div class="bc-row"><span class="bc-lbl">Settled through</span><span class="bc-val" style="font-size:var(--t-label);color:var(--muted)">' + esc(fmtSettledThrough(b.settledThrough)) + '</span></div>'
+      + '<div class="bc-row" style="margin-top:-4px"><span style="font-size:10px;color:var(--muted);font-style:italic;line-height:1.4">Funding accrues only once HL/dYdX settle it — this bot holds no live estimate for the current hour.</span></div>'
       + '<div class="bc-row"><span class="bc-lbl">Gross funding</span><span class="bc-val ' + pnlCls(grossFunding) + '">' + fmtPnl(grossFunding) + '</span></div>'
       + '<div class="bc-row"><span class="bc-lbl">Fees paid</span><span class="bc-val text-muted">' + fmtPnl(-feePaid) + '</span></div>'
       + '<div class="bc-row"><span class="bc-lbl">Periods</span><span class="bc-val">' + b.tradeCount + '</span></div>'
@@ -701,9 +711,11 @@
     // P&L
     var pnl = botPnl(b);
 
-    // Trade count label
+    // Trade count label — cross-venue also states its settlement lag plainly
+    // on the face, not just in the expanded detail, since it's the honesty
+    // framing this strategy's P&L number depends on.
     var metaStr = isCrossVenue
-      ? (b.tradeCount || 0) + ' periods'
+      ? (b.tradeCount || 0) + ' periods · settled ' + (b.settledThrough ? timeAgo(b.settledThrough) : 'not yet')
       : (b.realisedTrades || 0) + ' trades';
 
     // Pause/resume on face (standard bots only)

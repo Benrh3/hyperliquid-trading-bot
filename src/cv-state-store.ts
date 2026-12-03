@@ -23,6 +23,8 @@ export interface CvPersistedState {
   notional:         number;
   dailyStartEq:     number;
   hourlyAccruals:   Array<{ bucket: number; earned: number }>;
+  /** 'predicted-legacy' for pre-2026-12 rows accrued from the live rate; 'settled' going forward. */
+  accrualMethod:    "predicted-legacy" | "settled";
 }
 
 export interface CvFlipEvent {
@@ -50,18 +52,27 @@ export class CvStateStore {
     if (existsSync(migration)) {
       this.db.exec(readFileSync(migration, "utf-8"));
     }
+    // 019: adds accrual_method, distinguishing rows accrued from the old
+    // predicted-rate bug ('predicted-legacy', the column default — applies
+    // to every pre-existing row untouched) from rows accrued correctly from
+    // settled_funding ('settled', set explicitly by save() going forward).
+    try {
+      this.db.exec(
+        "ALTER TABLE cv_bot_state ADD COLUMN accrual_method TEXT NOT NULL DEFAULT 'predicted-legacy';",
+      );
+    } catch { /* duplicate column — already applied */ }
 
     this.stmtUpsert = this.db.prepare(`
       INSERT OR REPLACE INTO cv_bot_state
         (bot_id, captured_funding, total_fees, equity, periods, flip_count,
          started_at, total_leg_hold_ms, last_bucket, last_flip_at,
          positioned, short_venue, long_venue, execution_mode, notional,
-         daily_start_eq, hourly_accruals, updated_at)
+         daily_start_eq, hourly_accruals, accrual_method, updated_at)
       VALUES
         (@botId, @capturedFunding, @totalFees, @equity, @periods, @flipCount,
          @startedAt, @totalLegHoldMs, @lastBucket, @lastFlipAt,
          @positioned, @shortVenue, @longVenue, @executionMode, @notional,
-         @dailyStartEq, @hourlyAccruals, @updatedAt)
+         @dailyStartEq, @hourlyAccruals, @accrualMethod, @updatedAt)
     `);
 
     this.stmtLoad = this.db.prepare(
@@ -95,6 +106,7 @@ export class CvStateStore {
       notional:        state.notional,
       dailyStartEq:    state.dailyStartEq,
       hourlyAccruals:  JSON.stringify(state.hourlyAccruals),
+      accrualMethod:   state.accrualMethod,
       updatedAt:       Date.now(),
     });
   }
@@ -120,6 +132,7 @@ export class CvStateStore {
       notional:        row.notional as number,
       dailyStartEq:    row.daily_start_eq as number,
       hourlyAccruals:  JSON.parse(row.hourly_accruals as string),
+      accrualMethod:   (row.accrual_method as "predicted-legacy" | "settled" | undefined) ?? "predicted-legacy",
     };
   }
 

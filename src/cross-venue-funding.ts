@@ -251,10 +251,16 @@ export class CrossVenueFundingBasis {
     const longRate  = this.positioned ? (this.rates[this.longVenue]  ?? 0) : 0;
     const spread    = shortRate - longRate;
 
-    const msIntoHour     = Date.now() % HOUR_MS;
-    const partialAccrual = this.positioned
-      ? spread * this.notional * (msIntoHour / HOUR_MS)
-      : 0;
+    // No partialAccrual: this strategy's only P&L source is funding, and
+    // funding isn't known until it settles. Extrapolating the live/
+    // predicted rate across the in-progress hour was the same mistake as
+    // the accrual bug above, just applied to the current hour instead of
+    // past ones — removed rather than fixed, since there's nothing
+    // honest to show for an hour that hasn't settled yet.
+    // this.lastBucket is the first hour NOT yet accrued — the hour ending
+    // at lastBucket*HOUR_MS is the newest one settled_funding actually
+    // confirmed, so that's what "settled through" means.
+    const settledThrough = this.lastBucket > 0 ? this.lastBucket * HOUR_MS : null;
 
     // ── Metrics ──────────────────────────────────────────────────────────
     const elapsedMs = Date.now() - this.startedAt;
@@ -291,11 +297,11 @@ export class CrossVenueFundingBasis {
       live:          this.executionMode === "live",
       active:        !this.paused,
       status:        this.lastError ? "error" : this.paused ? "paused" : "running",
-      equity:        this.equity + partialAccrual,
-      unrealisedPnl: partialAccrual,
+      equity:        this.equity,
+      unrealisedPnl: 0,
       lastPrice:     0,
       position:      null,
-      sessionPnl:    this.capturedFunding - this.totalFees + partialAccrual,
+      sessionPnl:    this.capturedFunding - this.totalFees,
       tradeCount:    this.periods,
       realisedPnl:   this.capturedFunding - this.totalFees,
       realisedTrades: this.periods,
@@ -313,6 +319,7 @@ export class CrossVenueFundingBasis {
       capturedFunding: this.capturedFunding,
       currentSpread:   spread,
       executionMode:   this.executionMode,
+      settledThrough,
       avgFlipFrequencyHours,
       avgHeldDurationHours,
       rolling7dCapturePct,
@@ -342,26 +349,50 @@ export class CrossVenueFundingBasis {
         return;
       }
 
-      // ── Accrue completed hours ─────────────────────────────────────────
+      // ── Accrue completed hours from settled_funding only ────────────────
+      // Never from rateA/rateB (the live/predicted rate) — see the 2026-12
+      // research log entry on predicted-vs-settled divergence (9% of hours
+      // disagree in sign on HYPE). rateA/rateB remain in use below purely
+      // for the flip DECISION, which this fix deliberately leaves alone —
+      // the strategy is retired, so making its decision logic more
+      // "correct" on top of accrual that no longer trusts it isn't worth it.
+      //
+      // Each hour-bucket from lastBucket up to (but not including) the
+      // current in-progress bucket is accrued one at a time, in order, and
+      // the cursor advances only as far as settled_funding actually has
+      // data for both legs — a gap in settlement (or a stale
+      // refresh-settled-funding.ts run) simply pauses accrual there until
+      // the next poll finds the row, rather than guessing.
       const bucket = Math.floor(Date.now() / HOUR_MS);
-      if (this.positioned && bucket > this.lastBucket) {
-        const n      = bucket - this.lastBucket;
-        const sRate  = this.rates[this.shortVenue] ?? 0;
-        const lRate  = this.rates[this.longVenue]  ?? 0;
-        const earned = (sRate - lRate) * this.notional * n;
-        this.capturedFunding += earned;
-        this.equity          += earned;
-        this.periods         += n;
-        this.recordHourlyAccrual(bucket, earned, n);
-        this.persistState();
-        console.log(
-          `[cross-venue] Accrual ×${n}` +
-          ` short=${this.shortVenue}(${(sRate * 100).toFixed(4)}%)` +
-          ` long=${this.longVenue}(${(lRate * 100).toFixed(4)}%)` +
-          ` earned=${earned >= 0 ? "+" : ""}${earned.toFixed(4)}`,
-        );
+      if (this.positioned) {
+        let cursor = this.lastBucket;
+        while (cursor < bucket) {
+          const hourTs   = cursor * HOUR_MS;
+          const sRate    = this.logger?.getSettledFundingRate(this.shortVenue, this.coin, hourTs) ?? null;
+          const lRate    = this.logger?.getSettledFundingRate(this.longVenue,  this.coin, hourTs) ?? null;
+          if (sRate === null || lRate === null) break; // not settled yet — stop, retry next poll
+          const earned = (sRate - lRate) * this.notional;
+          this.capturedFunding += earned;
+          this.equity          += earned;
+          this.periods         += 1;
+          this.recordHourlyAccrual(cursor, earned, 1);
+          console.log(
+            `[cross-venue] Settled accrual hour=${new Date(hourTs).toISOString()}` +
+            ` short=${this.shortVenue}(${(sRate * 100).toFixed(4)}%)` +
+            ` long=${this.longVenue}(${(lRate * 100).toFixed(4)}%)` +
+            ` earned=${earned >= 0 ? "+" : ""}${earned.toFixed(4)}`,
+          );
+          cursor++;
+        }
+        if (cursor !== this.lastBucket) {
+          this.lastBucket = cursor;
+          this.persistState();
+        }
+      } else {
+        // Flat — nothing to accrue. Keep the cursor current so no backlog
+        // builds up for a later position open (matches pre-fix behaviour).
+        this.lastBucket = bucket;
       }
-      this.lastBucket = bucket;
 
       // ── Guard 1: daily-loss circuit breaker ───────────────────────────
       const dailyPnl = this.equity - this.dailyStartEquity;
@@ -767,6 +798,10 @@ export class CrossVenueFundingBasis {
       notional:        this.notional,
       dailyStartEq:    this.dailyStartEquity,
       hourlyAccruals:  this.hourlyAccruals,
+      // Always 'settled' from here — this code path only ever accrues from
+      // settled_funding now. Pre-fix rows this instance never saves again
+      // stay at the migration's 'predicted-legacy' default, frozen.
+      accrualMethod:   "settled",
     });
   }
 

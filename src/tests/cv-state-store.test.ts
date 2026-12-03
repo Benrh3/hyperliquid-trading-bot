@@ -28,6 +28,7 @@ function makeSampleState(overrides: Partial<CvPersistedState> = {}): CvPersisted
     notional:        1000,
     dailyStartEq:    1008,
     hourlyAccruals:  [{ bucket: 100, earned: 0.5 }, { bucket: 101, earned: -0.1 }],
+    accrualMethod:   "settled",
     ...overrides,
   };
 }
@@ -65,6 +66,20 @@ describe("CvStateStore", () => {
       { bucket: 100, earned: 0.5 },
       { bucket: 101, earned: -0.1 },
     ]);
+    expect(loaded!.accrualMethod).toBe("settled");
+  });
+
+  it("defaults accrual_method to 'predicted-legacy' for a row written before the column existed", () => {
+    // Simulates a pre-fix row: insert directly, bypassing save()'s accrualMethod,
+    // so the column falls back to its migration DEFAULT rather than NOT NULL failing.
+    db.prepare(`
+      INSERT INTO cv_bot_state
+        (bot_id, started_at, last_bucket, last_flip_at, updated_at)
+      VALUES ('cv-legacy-1', ?, ?, ?, ?)
+    `).run(Date.now(), Math.floor(Date.now() / 3600000), 0, Date.now());
+
+    const loaded = store.load("cv-legacy-1");
+    expect(loaded!.accrualMethod).toBe("predicted-legacy");
   });
 
   it("upserts (updates existing row)", () => {

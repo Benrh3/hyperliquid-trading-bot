@@ -373,3 +373,74 @@ diagnosis was not the fix.
 remain in the fleet at 0 periods and must not be started: they run the same
 flip logic. A finding is not actioned until the thing it describes has changed
 state.
+
+---
+
+## 2026-12-03 — Funding P&L was accrued from the predicted rate, not settled
+
+**Question.** `CrossVenueFundingBasis` reports funding earnings via
+`capturedFunding`/`fundingDirection` on `BotState`. Is that figure built from
+HL/dYdX's settled funding, or from the live predicted rate?
+
+**Method.** Traced every funding-accrual path in the codebase. Compared HL's
+`settled_funding` against `funding_samples_hourly` (the predicted-rate poll
+average) for HYPE over the trailing 90 days, read directly from the server's
+database.
+
+**Result.** `poll()` accrued `(shortRate − longRate) × notional × n` using
+`Venue.getFundingRate()` — HL's live `funding` field and dYdX's
+`nextFundingRate`, both predicted, never settled. No live code path read
+`settled_funding` at all. Over 2,161 paired hours: mean absolute difference
+4.0e-6/hr ($0.004/hr on $1,000 notional), net cumulative −$0.41 over 90 days
+(near-zero only because errors cancel), sum of absolute differences $8.65,
+max single-hour difference $0.23 (≈18.6× the typical $0.0125/hr mass-point
+payment), and predicted and settled disagreed in **sign** in 193 of 2,161
+hours (8.9%). Separately, `partialAccrual` in `getBotState()` linearly
+extrapolated the live rate across the current, incomplete hour and folded it
+into `unrealisedPnl`/`sessionPnl`/`equity` on every poll — a continuous,
+smaller-scale instance of the same mistake. `scripts/refresh-settled-
+funding.ts`, the only thing keeping `settled_funding` current, was scheduled
+nowhere — no PM2 entry, no crontab line — and was ~30 hours stale on the
+server; dYdX's settled data specifically was ~3.5 months stale, last touched
+by a one-off backfill script that was never made incremental or scheduled.
+
+**Verdict.** Not a rounding issue. The sign is wrong in roughly 1 of every 11
+hours, and the strategy's own flip decision compares these same live
+predicted rates — the number that was wrong and the decision that was wrong
+shared a root cause.
+
+**In plain terms.** The bot's dashboard P&L was a live guess dressed up as a
+result. Over a long enough window the guess nets out close to the real
+number, but at any given moment — and outright in 1 of every 11 hours — it
+could show the opposite of what actually happened.
+
+**Consequence.** Accrual rewritten to read `settled_funding` exclusively,
+hour-by-hour, pausing at the first hour not yet settled rather than guessing.
+`partialAccrual`/`unrealisedPnl` removed outright — there's no honest live
+estimate for an hour that hasn't settled. `BotState.settledThrough` added and
+rendered plainly on the Bots page card and detail panel, replacing the single
+blended live-looking P&L number. `refresh-settled-funding.ts` generalized to
+cover dYdX incrementally (it previously only refreshed HL) and scheduled
+hourly via cron on both deployments — the actual prerequisite, since a
+correct accrual method reading a stale table is still wrong, just wrong more
+slowly. `cv_bot_state` gained an `accrual_method` column
+(`'predicted-legacy'` default, `'settled'` on every write going forward);
+existing `captured_funding` values — including the −$1,972.31/2,902-period
+figure cited in the entry above — were left untouched, not recomputed, so
+that entry stays verifiable against this exact row. (Also fixed in passing:
+`015_settled_funding.sql` had never been in `Logger`'s applied-migrations
+list, despite three scripts depending on the table existing.)
+
+The flip decision itself (`aIsHigh`, which venue is short/long) was
+deliberately left reading the live predicted rate. The 8.9% sign-mismatch
+rate is a second, independent reason this strategy bled money — on top of
+the dead flip-hurdle already diagnosed in August — but the strategy is
+retired; making its decision logic more correct isn't worth building.
+Recorded here, not accommodated.
+
+Correction to the entry above: it states two live bots (SOL and HYPE)
+remained armed at 0 periods. Checked both servers directly for this entry —
+only one live cross-venue bot currently exists (`cv-mqt5ufeoix7`, HYPE,
+testnet); no SOL cross-venue bot is present in either environment's
+`bots.json`, apparently already removed between that entry's writing and
+this one. The HYPE bot has been deleted from the fleet per this session.

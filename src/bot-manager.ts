@@ -97,6 +97,13 @@ export interface BotState {
   currentSpread?:    number;
   /** Cross-venue only: current execution mode. */
   executionMode?:    "paper" | "live";
+  /**
+   * Cross-venue only: epoch ms of the end of the last hour actually accrued
+   * from settled_funding, or null if none yet. Funding accrues only once
+   * HL/dYdX have settled it — this is how stale that makes the P&L, stated
+   * plainly rather than implied to be current.
+   */
+  settledThrough?:   number | null;
   /** Cross-venue only: average hours between leg-direction flips. */
   avgFlipFrequencyHours?: number;
   /** Cross-venue only: average hold duration per direction in hours. */
