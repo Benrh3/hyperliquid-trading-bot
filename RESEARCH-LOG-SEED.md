@@ -444,3 +444,142 @@ only one live cross-venue bot currently exists (`cv-mqt5ufeoix7`, HYPE,
 testnet); no SOL cross-venue bot is present in either environment's
 `bots.json`, apparently already removed between that entry's writing and
 this one. The HYPE bot has been deleted from the fleet per this session.
+
+---
+
+## 2026-12-02 — The snapshot poller had been restarting 12,591 times
+
+**Question.** Both snapshot pollers showed ~218MB resident memory with uptimes
+of twenty seconds. Had the August memory leak returned?
+
+**Method.** Read the `[snapshot-poller] heap N.N MB` log added in August, then
+compared it against what pm2 reports and against the configured
+`max_memory_restart`.
+
+**Result.** No leak. Heap is flat at 109–114MB across every cycle; the August
+fix is holding exactly as designed.
+
+The cap was the problem. `max_memory_restart` was set to 128M by comparing V8
+*heap* (~110MB) against pm2's limit — but pm2 measures *resident set size*, and
+healthy RSS for this process is ~218MB. The cap was therefore set below normal
+operation and had been killing the poller continuously ever since:
+**12,591 restarts on testnet, 20,204 on live**, with `unstable_restarts` at 0.
+
+Raised to 512M rather than 256M: the August leak reached 238MB before climbing
+further, which sits too close to normal RSS to distinguish a leak from a busy
+cycle. The heap log is the real leak detector; the memory cap is a backstop
+against a runaway, not a tripwire at normal load.
+
+One operational note: `pm2 restart` reads from pm2's stored process registry,
+not from `ecosystem.config.cjs`. Editing the config and restarting silently
+keeps the old value. `pm2 delete` followed by `pm2 start ecosystem.config.cjs`
+is required.
+
+**Verdict.** A unit mismatch between heap and RSS, live for months.
+
+**In plain terms.** The alarm was set to go off below the engine's normal
+running temperature, so it went off constantly and nobody noticed it was the
+alarm that was wrong rather than the engine.
+
+**Consequence.** Any memory threshold must state which measurement it applies
+to. More broadly: a process in a restart loop with `unstable_restarts` at 0
+looks healthy in every summary view, because pm2 reports it as online. Restart
+*count* needs watching, not just status.
+
+---
+
+## 2026-12-02 — Hour coverage was fine; what was inside each hour was not
+
+**Question.** Did 12,591 poller restarts leave holes in the captured market
+data, and does that undermine the Signals scorecard?
+
+**Method.** Counted distinct hours present in `snapshot_metrics_hourly` over the
+trailing 90 days, then counted samples *within* each hour, then traced a
+representative scored signal from raw rows through to its scorecard `n`.
+
+**Result.** Hour-level coverage is near-perfect: 2,158 of 2,160 possible hours,
+99.9%. The restart storm blew almost no holes in which hours have a row.
+
+Within-hour depth is badly degraded. `perp_mark_px` averages **15.2 samples per
+hour** against an expected ~60 at roughly per-minute cadence, and **347 hours —
+16% — contain exactly one sample.** The poller typically landed a single
+snapshot, created the hourly row, and died again. An hourly average computed
+from one sample is a point estimate wearing an average's label.
+
+Tracing `book_spread_bps` (n=3,939): 3,995 non-null rows across a span that
+would be 4,082 hours if contiguous, so ~2.1% genuinely missing. The drop to
+3,939 scored pairs is mostly no-lookahead truncation, not gap survivorship.
+
+**Verdict.** The scorecard's sample counts are honest. The values those counts
+sit on top of are noisier than their label implies.
+
+**In plain terms.** The table looked complete and was. What was wrong was the
+quality of each entry, not whether entries existed — which is the harder kind of
+data problem to spot, because nothing looks missing.
+
+**Consequence.** Three conclusions separate cleanly. The carry result is
+unaffected: it reads `settled_funding` and `candles`, both from Hyperliquid's
+history APIs, and touches the poller nowhere. The funding null is unaffected:
+`funding_rate` carries n=17,403 because it is backfilled independently. Every
+other scored signal is poller-fed, and those null ICs are now qualified — see
+the pre-registered prediction below.
+
+---
+
+## 2026-12-02 — PRE-REGISTERED: what should happen to the ICs once the poller stays up
+
+**Question.** Noise in a predictor biases measured correlation toward zero.
+Poller-fed signal values were often computed from a single sample per hour. Were
+the scorecard's near-zero ICs caused by genuine absence of signal, or partly by
+measurement noise in the signals themselves?
+
+**Method.** This entry is written *before* the answer is available, so the later
+result is a test rather than an explanation. The baseline is the scorecard as it
+stands on 2026-12-02, captured as a CSV export rather than transcribed by hand —
+a figure read off a screenshot and written into this log as fact has already
+caused one correction this week.
+
+Two tests, in order of usefulness.
+
+**Primary — subsampling, runnable immediately.** The attenuation effect can be
+measured directly from data already held, without waiting. For the 84% of hours
+that contain more than one raw sample, compute each signal's IC twice: once from
+the full hourly average, and once from a single randomly chosen sample per hour.
+The difference between the two is the attenuation effect, measured rather than
+inferred. Repeat across several random draws to get a spread rather than a point
+estimate. This requires the raw per-sample rows, not just the hourly rollup.
+
+**Secondary — forward comparison, slow and low-powered.** Once clean capture has
+accumulated, compute IC separately over the pre-fix and post-fix windows rather
+than looking at the blended full-history figure. Note in advance that this test
+is weak: 90 days of clean data gives n_eff ≈ 90 at the 24h horizon, so a
+standard error around 0.105. It can detect a large attenuation effect and will
+be silent about a small one. A null result here is not evidence of absence, and
+should not be written up as though it were.
+
+For both tests, `funding_rate` is the control: it is backfilled independently of
+the poller and should not move.
+
+**Result.** Pending.
+
+**Verdict.** Pending.
+
+**In plain terms.** If the signals were being measured badly, cleaning up the
+measurement should make any real relationship easier to see. If there was never
+a relationship, nothing changes. We are writing down which we expect so we can't
+talk ourselves into either answer afterwards.
+
+**Prediction, committed in advance.** In the subsampling test, single-sample
+ICs will come out *smaller in magnitude* than full-average ICs for poller-fed
+signals, and the size of that gap is the amount by which the August–December
+scorecard was attenuated. In the forward comparison, if attenuation was
+material, poller-fed |IC| values will increase — not necessarily to
+significance, but measurably away from zero.
+
+`funding_rate` should show no gap in either test. A move in the control would
+invalidate the comparison and mean something else changed.
+
+**Consequence.** On re-measurement, append a new entry reporting the outcome
+against this prediction. Do not edit this one. If |IC| values rise, the August
+through December scorecard readings were attenuated and should be treated as
+lower bounds, not as measurements.
