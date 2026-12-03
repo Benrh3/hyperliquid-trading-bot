@@ -583,3 +583,213 @@ invalidate the comparison and mean something else changed.
 against this prediction. Do not edit this one. If |IC| values rise, the August
 through December scorecard readings were attenuated and should be treated as
 lower bounds, not as measurements.
+
+---
+
+## 2026-12-01 — Delta-neutral HYPE carry survives basis drift
+
+**Question.** The perp-spot carry replay measured funding income only, which
+made every window unfalsifiably positive. Does the strategy survive once the
+basis term — the drift between perp and spot prices — is included?
+
+**Method.** Built a persisted `candles` table (symbol, market, interval,
+open_time; bucket-start convention with a lookahead canary) and backfilled HL
+perp and spot candles at 4h over the full reach, 1h over the trailing 208 days.
+Added `basis = (perp − spot) / spot`, marked to market through the hold rather
+than taken at entry and exit alone. Made the capital base explicit: $1,000 spot
+plus $200 perp margin at 5× leverage, and annualised against the $1,200 total
+rather than one-side notional.
+
+**Result.** 4h coverage was 4,361 of 4,361 perp bars (100%) across 726 days.
+Entry basis 11.9bps, exit basis −5.3bps. Funding alone returned +$393.23;
+funding plus basis, marked to market, returned +$393.69. Basis contributed
+**+$0.46 over two years**.
+
+The worst 30-day window including basis moves is **+$0.90**, and the worst
+90-day window +$13.63. There was no losing month in 726 days.
+
+Trailing twelve months returns 8.00% against $1,200 of capital; trailing six
+months 8.88%. The full-window 16.47% is inflated by HYPE's post-launch funding
+regime and is not the planning number.
+
+Sampling resolution was validated rather than assumed: basis computed at 4h and
+at 1h over the same 208-day window differed by 2.77bps of notional.
+
+**Verdict.** The strategy holds. Basis drift, the one term that could have
+killed it, is a rounding error on HYPE.
+
+**In plain terms.** The exchange pays you a small fee every hour for being on
+the short side. You cancel out the price risk by owning the coin as well. What
+is left over is the fee, and after two years of data the only thing that could
+have eaten it turned out to be worth 46 cents.
+
+**Consequence.** Delta-neutral HYPE carry becomes the first strategy in this
+project cleared for real money. Two open items before it runs: the replay models
+a single buy-and-hold with no rebalancing, so the cost of trimming the hedge as
+price moves is unmeasured and is the last unknown in the 8%; and bots currently
+record earnings from predicted rather than settled funding rates, which must be
+fixed first, because funding is this strategy's entire P&L.
+
+---
+
+## 2026-12-01 — The structural interest component, confirmed from data
+
+**Question.** Hyperliquid's funding formula is
+`F = premium + clamp(interest − premium, ±0.05%/hr)` with interest hardcoded at
+0.01% per 8 hours. Worked through, that pins `F` to exactly 1.25e-5/hr unless
+the premium escapes a ±0.05%/hr band. Does the data show that?
+
+**Method.** Histogram of every settled hourly funding rate, bin width 0.25e-5,
+across 17,434 HYPE hours and 30,626 BTC hours.
+
+**Result.** A single enormous spike at the predicted value with thin tails
+either side.
+
+| | Exactly 1.25e-5 | Below | Above |
+| --- | --- | --- | --- |
+| HYPE | 67.0% | 13.4% (avg −0.54e-5) | 19.6% (avg +7.61e-5) |
+| BTC | 52.1% | 28.1% (avg −0.25e-5) | 19.8% (avg +5.08e-5) |
+
+**Verdict.** The mechanism is confirmed. Two-thirds of HYPE's hours pay the
+structural rate exactly, by exchange rule.
+
+**In plain terms.** The thing we theorised in August is now visible in the data
+as a single spike on a chart. Most hours, the rate is not a market price at all
+— it is a constant written into the exchange's code.
+
+**Consequence.** The 10.95%/yr structural component is a mode, not a floor:
+excursions happen in both directions when the perp decouples from spot by more
+than 0.05%/hr, and HYPE's early-2026 months ran below the pin. Any carry sizing
+must assume the mode, not guarantee it.
+
+---
+
+## 2026-12-01 — BTC carry ruled out: the spot leg's counterparty is the venue
+
+**Question.** Hyperliquid has no native BTC spot market. Can BTC delta-neutral
+carry be executed on a single venue, and should it be?
+
+**Method.** Identified the available BTC-pegged spot tokens and verified listing
+dates against earliest-candle timestamps at two resolutions. Measured the peg
+against BTC perp directly from candle data. Checked bridge custody arrangements
+and published verification.
+
+**Result.** Two BTC-pegged spot tokens exist. XBTC (coin id @1195) first traded
+2026-11-26 and is five days old. UBTC (Unit BTC, token index 197, coin id @142)
+listed 2025-02-03 and is the usable one.
+
+So single-venue execution is technically possible — short BTC perp, long UBTC
+spot, no CEX hedge leg. But UBTC is a wrapped token held in a 2-of-3 MPC
+custodial bridge among Unit, **Hyperliquid Labs** and Infinite Field. No proof
+of reserves. No named audit. "1:1" and "reserve" do not appear in Unit's own
+documentation.
+
+The peg is tight in steady state: mean 0.02bps against BTC perp, standard
+deviation 6.75bps, one 101.6bps outlier across 22 months. Liquidity is thin —
+$27.6M daily volume against $4.55B on the BTC perp, roughly 165×.
+
+With basis included, BTC carry returns +6.57% annualised and has a worst 30-day
+window of **−$3.40**, against HYPE's +$0.90.
+
+**Verdict.** Not traded. The disqualifying fact is that Hyperliquid Labs is one
+of the three bridge signers: the hedge's counterparty is the venue the other leg
+trades on.
+
+**In plain terms.** To do this trade on Bitcoin you would have to hold an IOU
+for Bitcoin, in a vault that Hyperliquid itself part-controls, while betting
+against Bitcoin on Hyperliquid. The whole point is that the two sides cancel.
+If Hyperliquid fails, both sides break together — so the position would not be
+hedged, it would only look hedged, which is worse. The pay for that is 4.7% a
+year.
+
+**Consequence.** The strategy narrows to HYPE and other HL-native spot assets,
+where the spot leg is the real token on its own chain with no custodian. Revisit
+BTC only if Unit publishes proof of reserves and a named audit. Peg stability is
+not evidence either way: a custodial bridge does not drift, it fails, and the
+distribution of daily deviations says nothing about that event.
+
+---
+
+## 2026-12-01 — Hyperliquid's candle API caps at ~5,000 rows, and the canary that caught itself
+
+**Question.** The backtest window has been a rolling ~5,000-candle cap that
+slides forward daily, making results irreproducible across dates. Where does
+that number come from, and what can a persisted candle store actually hold?
+
+**Method.** Probed `candleSnapshot` per market and interval with full
+pagination, recording rows returned and earliest timestamp reached.
+
+**Result.** A flat ~5,000-row cap per pagination chain, applied identically
+regardless of coin or market. The server returns genuinely empty past that point
+even where daily data proves the exchange holds more.
+
+| Market | Interval | Rows | Earliest reached |
+| --- | --- | --- | --- |
+| HYPE perp | 1h | 5,000 (capped) | 2026-05-07 |
+| HYPE perp | 4h | 4,361 | 2024-12-05 (genesis) |
+| HYPE spot | 4h | 4,398 | 2024-11-29 |
+| BTC perp | 4h | 5,001 (capped) | 2024-08-20 |
+| UBTC spot | 4h | 3,934 | 2025-02-14 (post-exclusion) |
+
+At 1h that is ~208 days for any market, by API limit rather than data
+availability. Multi-year history is only reachable at 4h or coarser.
+
+Two further findings. UBTC's first 69 4h bars, 2025-02-03 to 2025-02-14, carry
+flat placeholder closes of 6969696 and 7979573 against a BTC perp range of
+94k–102k — deviations of 670,000 to 830,000 bps. These are now excluded by rule
+(`findSanityExclusions`, any spot candle whose basis against its own perp
+exceeds 2000bps) rather than by a hardcoded date, and the exclusion is printed
+in the output at both write and read time, including when it is zero.
+
+And the lookahead canary's own invariant was wrong. It asserted
+`T − t === intervalMs`; HL's `T` is the bucket's inclusive last millisecond, so
+every real candle has `T − t === intervalMs − 1`. Run against live data it
+flagged 100% of candles malformed — 5,001 of 5,001 BTC perp, 4,003 of 4,003
+UBTC spot — and would have refused to store a single row on every market.
+
+**Verdict.** The rolling 5,000-candle window was never an arbitrary choice. It
+is the API ceiling surfacing in the data layer.
+
+**In plain terms.** The exchange will only hand over about 5,000 price bars at a
+time, however you ask. Hourly bars that is seven months; four-hourly bars it is
+two and a half years. That is why backtests kept sliding, and it is a constraint
+to pin rather than a bug to fix.
+
+**Consequence.** The candle store is a mixed-resolution fill of one table: 4h
+for the analysis window, 1h for the recent 208 days, 1d for long-range charting.
+Queries must never silently return one resolution in place of another, and
+coverage is reported every run. The canary episode is recorded because it failed
+*safely* — a wrong validator produced an empty table and a visible "no data"
+rather than a plausible wrong number. Validators get the same scrutiny as the
+code they guard.
+
+---
+
+## 2026-12-01 — Signal scorecard gate replaced with a significance test
+
+**Question.** The scorecard's |IC| ≥ 0.10 gate had awarded a pass to
+`af_buy_hype_window`. Does any signal survive a real significance test?
+
+**Method.** Replaced the magnitude gate with a two-tailed test on the
+Fisher-transformed IC, computed on effective sample size
+`n_eff = floor(n / horizon_hours)` to correct for hourly-sampled forward-return
+windows that overlap almost completely, with a Bonferroni-corrected critical
+value for simultaneous tests. `n_eff` and `z` now display beside `n` in every
+cell, and the banner prints the live `n_tests` and `z_crit`.
+
+**Result.** With `n_tests = 112` and `z_crit = 3.51`, **every signal at every
+horizon now reads "warming"**. The pass against `af_buy_hype_window` is gone, as
+are all "check dir" flags.
+
+**Verdict.** Correct, not a regression. Nothing in the Market section has
+demonstrated predictive power.
+
+**In plain terms.** The old test only asked whether a number was big. The new
+one asks whether it is big enough to not be luck, given how few genuinely
+independent observations there are and how many things are being tested at once.
+Under that test, nothing passes.
+
+**Consequence.** No market signal drives a trade. A signal is promoted from
+diagnostic to decision input only by clearing this gate. The gate is computed at
+render time from the live cell set, so it tightens automatically as more signals
+come online.
