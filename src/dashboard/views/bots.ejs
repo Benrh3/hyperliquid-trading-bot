@@ -29,7 +29,29 @@
   #refresh-badge  { font-size: var(--t-label); color: var(--muted); }
   #risk-indicator { font-size: var(--t-label); color: var(--muted); }
 
-  /* ── Strategy family section ── */
+  /* ── Kind section (Carry / Directional) — what a bot's returns depend on ── */
+  .bk-section { margin-bottom: var(--sp-6); }
+  .bk-header {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    font-size: 15px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .1em;
+    color: var(--text);
+    margin-bottom: var(--sp-3);
+    padding-bottom: var(--sp-2);
+    border-bottom: 2px solid var(--accent-border);
+  }
+  .bk-empty {
+    padding: var(--sp-3) 0 var(--sp-5);
+    color: var(--muted);
+    font-size: var(--t-body);
+    font-style: italic;
+  }
+
+  /* ── Strategy category section (within a kind) ── */
   .bg-section { margin-bottom: var(--sp-5); }
   .bg-header {
     display: flex;
@@ -112,6 +134,11 @@
   .bc2-running { background: rgba(63,185,80,.12);   color: var(--green);   border: 1px solid rgba(63,185,80,.2); }
   .bc2-paused-b { background: rgba(61,90,120,.12);  color: var(--muted);   border: 1px solid var(--border); }
   .bc2-error-b  { background: rgba(248,81,73,.12);  color: var(--red);     border: 1px solid rgba(248,81,73,.2); }
+
+  /* Gate status — the Market signal(s) a directional strategy depends on; same computation as the Signals scorecard's Check column */
+  .gate-proven   { background: rgba(63,185,80,.12);  color: var(--green);  border: 1px solid rgba(63,185,80,.2); }
+  .gate-check    { background: rgba(248,81,73,.12);  color: var(--red);    border: 1px solid rgba(248,81,73,.2); }
+  .gate-warming  { background: rgba(61,90,120,.12);  color: var(--muted);  border: 1px solid var(--border); }
 
   .bc2-bottom {
     display: flex;
@@ -394,6 +421,14 @@
   var IS_ADMIN = <%= isAdmin %>;
   var STRATEGY_SUMMARIES = <%- JSON.stringify(Object.fromEntries(registry.map(e => [e.id, e.summary]))) %>;
   var STRATEGY_REQUIRES_SIGNALS = <%- JSON.stringify(Object.fromEntries(registry.map(e => [e.id, !!e.requiresSignals]))) %>;
+  var STRATEGY_CATEGORY = <%- JSON.stringify(Object.fromEntries(registry.map(e => [e.id, e.category]))) %>;
+  // Which Market signal(s) each strategy depends on — from the registry's
+  // own signalKeys, not guessed. Most entries have none; that's deliberate.
+  var STRATEGY_SIGNAL_KEYS = <%- JSON.stringify(Object.fromEntries(registry.map(e => [e.id, e.signalKeys || []]))) %>;
+  // Gate status per signal key, computed server-side by the same module
+  // the Signals scorecard uses (src/market/signalStatus.ts) — see
+  // src/dashboard/routes.ts's /bots handler. Never recomputed here.
+  var GATE_STATUS_BY_SIGNAL = <%- JSON.stringify(gateStatusBySignal) %>;
 
   // ── State ─────────────────────────────────────────────────────────────────
   var allBots      = [];
@@ -459,26 +494,48 @@
   }
   function pnlCls(n) { return n >= 0 ? 'pnl-pos' : 'pnl-neg'; }
 
-  // ── Family grouping ───────────────────────────────────────────────────────
-  var FAM_ORDER  = ['Cross-Venue', 'Trend Follow', 'Confluence', 'Funding', 'Shadow', 'Other'];
-  var FAM_LABELS = {
-    'Cross-Venue':  'Funding — Cross-Venue',
-    'Trend Follow': 'Trend Follow',
-    'Confluence':   'Confluence',
-    'Funding':      'Funding',
-    'Shadow':       'Shadow / Signal-Driven',
-    'Other':        'Strategy',
+  // ── Grouping: kind (what returns depend on), then categoryLabel ───────────
+  // CARRY bots earn returns from an exchange rule — no price prediction.
+  // DIRECTIONAL bots earn returns by predicting price. This is a kind, not
+  // a status, so a bot never needs re-filing as it runs.
+  var KIND_ORDER  = ['carry', 'directional'];
+  var KIND_LABELS = { carry: 'Carry', directional: 'Directional' };
+  var KIND_EMPTY  = {
+    carry:       'No carry bots yet — returns would come from an exchange rule (e.g. funding, basis), not from predicting price.',
+    directional: 'No directional bots yet.',
+  };
+  var CATEGORY_TO_KIND = {
+    'market-neutral':  'carry',
+    'mean-reversion':  'directional',
+    'trend-following': 'directional',
   };
 
-  function familyOf(b) {
-    if (b.strategyId === 'cross-venue-funding-basis') return 'Cross-Venue';
-    if (STRATEGY_REQUIRES_SIGNALS[b.strategyId])      return 'Shadow';
-    var sid = b.strategyId || '';
-    if (sid.indexOf('trend') !== -1)      return 'Trend Follow';
-    if (sid.indexOf('confluence') !== -1) return 'Confluence';
-    if (sid.indexOf('funding') !== -1)    return 'Funding';
-    return 'Other';
+  function kindOf(b) {
+    return CATEGORY_TO_KIND[STRATEGY_CATEGORY[b.strategyId]] || 'directional';
   }
+
+  // Worst (most cautious) gate status across a strategy's declared
+  // signalKeys. null when the strategy declares none — shown as nothing,
+  // never guessed. See src/market/signalStatus.ts for status semantics.
+  function gateStatusFor(b) {
+    var keys = STRATEGY_SIGNAL_KEYS[b.strategyId];
+    if (!keys || !keys.length) return null;
+    var worst = null;
+    for (var i = 0; i < keys.length; i++) {
+      var st = GATE_STATUS_BY_SIGNAL[keys[i]];
+      if (!st) continue;
+      if (st === 'check_dir') return 'check_dir'; // most alarming — short-circuit
+      if (st === 'proven' && worst !== 'check_dir') worst = 'proven';
+      if (st === 'warming' && !worst) worst = 'warming';
+    }
+    return worst;
+  }
+
+  var GATE_BADGE = {
+    proven:    { cls: 'gate-proven',   label: '✓ signal proven' },
+    check_dir: { cls: 'gate-check',    label: '⚠ check dir' },
+    warming:   { cls: 'gate-warming',  label: 'warming' },
+  };
 
   function botPnl(b) {
     return b.strategyId === 'cross-venue-funding-basis'
@@ -634,6 +691,13 @@
       ? '<span class="bc2-badge bc2-error-b">Error</span>'
       : (isPaused ? '<span class="bc2-badge bc2-paused-b">Paused</span>' : '<span class="bc2-badge bc2-running">Running</span>');
 
+    // Gate status — only for strategies that declare signalKeys (today:
+    // crowd-positioning, funding-extreme). Nothing shown otherwise.
+    var gateSt = gateStatusFor(b);
+    var gateBadge = gateSt && GATE_BADGE[gateSt]
+      ? '<span class="bc2-badge ' + GATE_BADGE[gateSt].cls + '" title="Gate status of the Market signal(s) this strategy depends on — same computation as the Signals scorecard">' + GATE_BADGE[gateSt].label + '</span>'
+      : '';
+
     // P&L
     var pnl = botPnl(b);
 
@@ -725,7 +789,7 @@
       + '<div class="bc2-face">'
       +   '<div class="bc2-top">'
       +     '<span class="bc2-name">' + esc(b.displayName) + ' &middot; <span class="bc2-coin">' + esc(b.coin) + '</span></span>'
-      +     '<div class="bc2-badges">' + modeBadge + statusBadge + '</div>'
+      +     '<div class="bc2-badges">' + modeBadge + statusBadge + gateBadge + '</div>'
       +   '</div>'
       +   '<div class="bc2-bottom">'
       +     '<span class="bc2-pnl ' + pnlCls(pnl) + '">' + fmtPnl(pnl) + '</span>'
@@ -876,36 +940,64 @@
       return;
     }
 
-    // Group by family
-    var groups = {};
+    // Two-level grouping: kind (carry/directional) → categoryLabel.
+    var kindGroups = {}; // kind -> { categoryLabel -> [bots] }
     for (var i = 0; i < bots.length; i++) {
-      var fam = familyOf(bots[i]);
-      if (!groups[fam]) groups[fam] = [];
-      groups[fam].push(bots[i]);
+      var b = bots[i];
+      var kind = kindOf(b);
+      var label = b.categoryLabel || 'Strategy';
+      if (!kindGroups[kind]) kindGroups[kind] = {};
+      if (!kindGroups[kind][label]) kindGroups[kind][label] = [];
+      kindGroups[kind][label].push(b);
     }
 
     var html = '';
-    for (var fi = 0; fi < FAM_ORDER.length; fi++) {
-      var fam   = FAM_ORDER[fi];
-      var blist = groups[fam];
-      if (!blist || !blist.length) continue;
+    for (var ki = 0; ki < KIND_ORDER.length; ki++) {
+      var kind      = KIND_ORDER[ki];
+      var catGroups = kindGroups[kind];
 
-      // Active bots first, then idle
-      blist.sort(function (ba, bb) { return isActive(bb) - isActive(ba); });
+      var kindPnl = 0;
+      var kindCount = 0;
+      if (catGroups) {
+        for (var label in catGroups) {
+          for (var j = 0; j < catGroups[label].length; j++) { kindPnl += botPnl(catGroups[label][j]); kindCount++; }
+        }
+      }
 
-      var famPnl = 0;
-      for (var j = 0; j < blist.length; j++) famPnl += botPnl(blist[j]);
-
-      html += '<div class="bg-section">'
-        + '<div class="bg-header">'
-        +   '<span class="bg-label">' + FAM_LABELS[fam] + '</span>'
-        +   '<span class="bg-pnl ' + pnlCls(famPnl) + '">' + fmtPnl(famPnl) + '</span>'
-        +   '<span class="bg-count">' + blist.length + (blist.length === 1 ? ' bot' : ' bots') + '</span>'
-        + '</div>'
-        + '<div class="bg-grid">'
-        + blist.map(renderBot).join('')
-        + '</div>'
+      html += '<div class="bk-section">'
+        + '<div class="bk-header">'
+        +   '<span>' + KIND_LABELS[kind] + '</span>'
+        +   (kindCount > 0 ? '<span class="bg-pnl ' + pnlCls(kindPnl) + '">' + fmtPnl(kindPnl) + '</span>' : '')
         + '</div>';
+
+      if (!catGroups) {
+        html += '<div class="bk-empty">' + esc(KIND_EMPTY[kind]) + '</div>';
+      } else {
+        var labels = Object.keys(catGroups).sort();
+        for (var li = 0; li < labels.length; li++) {
+          var catLabel = labels[li];
+          var blist = catGroups[catLabel];
+
+          // Active bots first, then idle
+          blist.sort(function (ba, bb) { return isActive(bb) - isActive(ba); });
+
+          var catPnl = 0;
+          for (var cj = 0; cj < blist.length; cj++) catPnl += botPnl(blist[cj]);
+
+          html += '<div class="bg-section">'
+            + '<div class="bg-header">'
+            +   '<span class="bg-label">' + esc(catLabel) + '</span>'
+            +   '<span class="bg-pnl ' + pnlCls(catPnl) + '">' + fmtPnl(catPnl) + '</span>'
+            +   '<span class="bg-count">' + blist.length + (blist.length === 1 ? ' bot' : ' bots') + '</span>'
+            + '</div>'
+            + '<div class="bg-grid">'
+            + blist.map(renderBot).join('')
+            + '</div>'
+            + '</div>';
+        }
+      }
+
+      html += '</div>'; // .bk-section
     }
 
     var scrollY = window.scrollY;

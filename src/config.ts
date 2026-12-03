@@ -137,6 +137,27 @@ export function assertBalanceGateInvariant(
 // Hard fail at startup — misconfiguration here silently re-introduces the dead-sizer-range bug
 assertBalanceGateInvariant(config.risk.balanceGateMaxLeverage, config.risk.maxLeverage);
 
+/**
+ * Assert stopLossPercent is a positive, finite number. computePositionSize
+ * (src/position-sizing.ts) divides by entryPrice * (stopLossPercent / 100);
+ * at 0 that's a division by zero. JS doesn't throw — it silently produces
+ * Infinity, which the leverage cap then clamps to "always size at max
+ * leverage" instead of rejecting the config. Exported so tests can call it
+ * with arbitrary values without triggering a full module-level config load.
+ */
+export function assertStopLossPercentInvariant(stopLossPercent: number): void {
+  if (!(stopLossPercent > 0) || !Number.isFinite(stopLossPercent)) {
+    throw new Error(
+      `[config] FATAL: risk.stopLossPercent (${stopLossPercent}) must be a positive finite number. ` +
+      `computePositionSize divides by (entryPrice * stopLossPercent / 100) — zero or negative ` +
+      `silently collapses sizing to "always max leverage" instead of a validation error. ` +
+      `Set stopLossPercent > 0 in config/default.json and restart.`,
+    );
+  }
+}
+
+assertStopLossPercentInvariant(config.risk.stopLossPercent);
+
 // Validate critical env vars
 export function getPrivateKey(): `0x${string}` {
   const key = process.env.HL_PRIVATE_KEY;

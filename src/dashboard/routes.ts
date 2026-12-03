@@ -22,7 +22,9 @@ import type { DydxFundingPoller } from "../dydx-funding.js";
 import type { FundingMatrixPoller } from "../funding-matrix.js";
 import type { MarketStore } from "../market/store.js";
 import { createMarketRouter } from "../market/api.js";
-import { buildScorecard } from "../market/scoring.js";
+import { buildScorecard, SCORING_HORIZONS_H } from "../market/scoring.js";
+import { loadManifest } from "../market/manifest.js";
+import { aggregateRowStatus, computeZCrit, dirFamily, expectedSign } from "../market/signalStatus.js";
 
 // ── Funding rate cache & helpers ─────────────────────────────────────────────
 
@@ -653,12 +655,39 @@ export function createRouter(
   });
 
   router.get("/bots", (_req, res) => {
+    const registry = STRATEGY_REGISTRY.filter(e => e.isCandleStrategy || e.id === "cross-venue-funding-basis");
+
+    // Gate status per Market signal a directional strategy depends on —
+    // same computation and same aggregation as the Signals scorecard's
+    // Check column (src/market/signalStatus.ts is the one implementation
+    // both pages read). Only strategies that declare signalKeys get an
+    // entry; a strategy with none shows nothing on the Bots page rather
+    // than guessing which signal(s) it depends on.
+    const gateStatusBySignal: Record<string, ReturnType<typeof aggregateRowStatus>> = {};
+    if (marketStore) {
+      try {
+        const signalKeys = [...new Set(registry.flatMap(e => e.signalKeys ?? []))];
+        if (signalKeys.length > 0) {
+          const cells   = buildScorecard(marketStore, "HYPE");
+          const zCrit   = computeZCrit(cells);
+          const manifest = loadManifest();
+          const dirByKey = new Map(manifest.metrics.map(m => [m.key, m.dir ?? null]));
+          for (const key of signalKeys) {
+            const cellsForSignal = cells.filter(c => c.signal === key && SCORING_HORIZONS_H.includes(c.horizon_h as (typeof SCORING_HORIZONS_H)[number]));
+            const exp = expectedSign(dirFamily(dirByKey.get(key)));
+            gateStatusBySignal[key] = aggregateRowStatus(cellsForSignal, exp, zCrit);
+          }
+        }
+      } catch { /* scoring unavailable — gate status left empty */ }
+    }
+
     res.render("bots", {
       network:  config.exchange.network,
       coin:     config.exchange.coin,
       // Signal strategies are included: shadow (paper-only) mode is now supported.
       // Live mode is blocked in addBot() for requiresSignals entries.
-      registry: STRATEGY_REGISTRY.filter(e => e.isCandleStrategy || e.id === "cross-venue-funding-basis"),
+      registry,
+      gateStatusBySignal,
     });
   });
 

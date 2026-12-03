@@ -3814,7 +3814,6 @@
   'use strict';
 
   var HORIZONS = [4, 24, 72, 168];
-  var MIN_N_EFF = 10; // below this, the effective sample size is not meaningful — no z, status "insufficient"
   var LIQ_KEYS = ['hl_liq_long_1h','hl_liq_long_24h','hl_liq_short_1h','hl_liq_short_24h',
     'hl_liq_net_24h','cex_liq_long_1h','cex_liq_long_24h','cex_liq_short_1h','cex_liq_short_24h','cex_liq_net_24h'];
 
@@ -3822,65 +3821,14 @@
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   }
 
-  // Peter Acklam's rational approximation to the standard normal inverse CDF
-  // (probit). Relative error < 1.15e-9 — plenty for a Bonferroni z_crit.
-  function invNormQuantile(p) {
-    if (p <= 0) return -Infinity;
-    if (p >= 1) return Infinity;
-    var a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
-              1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00];
-    var b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
-              6.680131188771972e+01, -1.328068155288572e+01];
-    var c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
-              -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00];
-    var d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00];
-    var plow = 0.02425, phigh = 1 - plow, q, r;
-    if (p < plow) {
-      q = Math.sqrt(-2 * Math.log(p));
-      return (((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5]) /
-             ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1);
-    }
-    if (p <= phigh) {
-      q = p - 0.5;
-      r = q * q;
-      return (((((a[0]*r+a[1])*r+a[2])*r+a[3])*r+a[4])*r+a[5])*q /
-             (((((b[0]*r+b[1])*r+b[2])*r+b[3])*r+b[4])*r+1);
-    }
-    q = Math.sqrt(-2 * Math.log(1 - p));
-    return -(((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5]) /
-             ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1);
-  }
-
-  // Total number of (signal, horizon) cells actually tested — the
-  // Bonferroni correction's n_tests, computed from the data on hand rather
-  // than hardcoded, so it stays correct as signals are added or dropped.
-  function countTests(cells) {
-    var n = 0;
-    cells.forEach(function (c) { if (c.ic !== null) n++; });
-    return n;
-  }
-
-  /**
-   * Per-cell significance status (insufficient / proven / check_dir / warming).
-   * n_eff = floor(n / horizon_hours) corrects for hourly-sampled forward-return
-   * windows overlapping almost completely; z is the Fisher-transformed IC
-   * z-score; zCrit is Bonferroni-corrected for the number of simultaneous
-   * tests. exp is the expected IC sign from the signal's declared mapping
-   * (-1 bear, +1 bull, 0 unclassified).
-   */
-  function cellStatus(c, h, exp, zCrit) {
-    if (!c || c.ic === null) return { status: 'warming', n_eff: null, z: null };
-    var nEff = Math.floor(c.n / h);
-    if (nEff < MIN_N_EFF) return { status: 'insufficient', n_eff: nEff, z: null };
-    var icClamped = Math.max(-0.999, Math.min(0.999, c.ic));
-    var z = Math.atanh(icClamped) * Math.sqrt(nEff - 3);
-    if (Math.abs(z) < zCrit) return { status: 'warming', n_eff: nEff, z: z };
-    var sign = Math.sign(c.ic);
-    if (exp === 0 || sign === 0 || sign === exp) return { status: 'proven', n_eff: nEff, z: z };
-    return { status: 'check_dir', n_eff: nEff, z: z };
-  }
+  // Significance status (insufficient/proven/check_dir/warming), n_eff and z
+  // are computed server-side now — src/market/signalStatus.ts, the ONE
+  // implementation, also consumed by the Bots page's gate-status badges.
+  // This page just reads c.status/c.n_eff/c.z off each fetched cell rather
+  // than recomputing them, so the two pages can't disagree.
 
   // Derive family from dir string: dirBear* → 'bear', dirBull* → 'bull', null → null
+  // (display only here — the sign-vs-mapping check itself happens server-side)
   function dirFamily(dirStr) {
     if (!dirStr) return null;
     if (dirStr.indexOf('Bear') !== -1 || dirStr.indexOf('bear') !== -1) return 'bear';
@@ -3888,18 +3836,9 @@
     return null;
   }
 
-  // Expected IC sign: bear-mapped signals should have negative IC, bull-mapped positive
-  function expectedSign(family) {
-    if (family === 'bear') return -1;
-    if (family === 'bull') return +1;
-    return 0;
-  }
-
-  var sigData = null; // { signals, cells } after fetch
+  var sigData = null; // { signals, cells, nTests, zCrit } after fetch
   var sortHz = 24;
   var filterFam = 'all';
-  var nTests = 0;
-  var zCrit = Infinity;
 
   function fetchData() {
     Promise.all([
@@ -3907,7 +3846,12 @@
       fetch('/api/market/signals').then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); }),
     ]).then(function (results) {
       var sc = results[0], sg = results[1];
-      sigData = { cells: sc.cells || [], signals: sg.signals || [] };
+      sigData = {
+        cells:   sc.cells || [],
+        signals: sg.signals || [],
+        nTests:  sc.nTests || 0,
+        zCrit:   sc.zCrit === null || sc.zCrit === undefined ? Infinity : sc.zCrit,
+      };
       render();
     }).catch(function () {
       document.getElementById('sig-tbody').innerHTML =
@@ -3918,13 +3862,9 @@
   function render() {
     if (!sigData) return;
 
-    // Bonferroni correction, recomputed from the data on hand every render
-    // so it tracks as signals are added/dropped rather than drifting stale.
-    nTests = countTests(sigData.cells);
-    zCrit = nTests > 0 ? invNormQuantile(1 - 0.025 / nTests) : Infinity;
     var statsEl = document.getElementById('sig-sig-stats');
     if (statsEl) {
-      statsEl.textContent = 'Currently: n_tests=' + nTests + ', z_crit=' + (isFinite(zCrit) ? zCrit.toFixed(2) : '∞') + '.';
+      statsEl.textContent = 'Currently: n_tests=' + sigData.nTests + ', z_crit=' + (isFinite(sigData.zCrit) ? sigData.zCrit.toFixed(2) : '∞') + '.';
     }
 
     // Build lookup: signal key → { dir, label, subtab }
@@ -3993,10 +3933,9 @@
   function renderRow(r, cellMap) {
     var dirLabel = r.family === 'bear' ? '▼ bear' : r.family === 'bull' ? '▲ bull' : '–';
     var dirCls = r.family === 'bear' ? 'ic-neg' : r.family === 'bull' ? 'ic-pos' : '';
-    var exp = expectedSign(r.family);
 
-    // Reconciliation: check every horizon's significance against expected sign
-    var reconHtml = reconCell(r, cellMap, exp);
+    // Reconciliation: check every horizon's server-computed status
+    var reconHtml = reconCell(r, cellMap);
 
     var out = '<tr>';
     out += '<td><span class="sig-key">' + esc(r.key) + '</span><span class="sig-sub">' + esc(r.subtab) + '</span></td>';
@@ -4004,7 +3943,7 @@
 
     HORIZONS.forEach(function (h) {
       var c = cellMap[r.key + ':' + h];
-      out += icCell(c, h, exp);
+      out += icCell(c);
     });
 
     out += '<td>' + reconHtml + '</td>';
@@ -4012,36 +3951,37 @@
     return out;
   }
 
-  function icCell(c, h, exp) {
+  // c.status/c.n_eff/c.z come pre-computed from /api/market/scorecard — see
+  // src/market/signalStatus.ts. This page never recomputes significance.
+  function icCell(c) {
     if (!c || c.ic === null) {
       var nLabel = c ? c.n.toString() : '0';
       return '<td class="td-ic ic-warming" title="n=' + nLabel + ' (warming)">—</td>';
     }
-    var st = cellStatus(c, h, exp, zCrit);
-    var cls = st.status === 'proven' ? 'ic-proven' : 'ic-warming';
+    var cls = c.status === 'proven' ? 'ic-proven' : 'ic-warming';
     var colorCls = c.ic > 0 ? ' ic-pos' : c.ic < 0 ? ' ic-neg' : '';
-    var subLabel = 'n=' + c.n + ' · neff=' + st.n_eff + (st.z !== null ? ' · z=' + st.z.toFixed(2) : '');
+    var subLabel = 'n=' + c.n + ' · neff=' + c.n_eff + (c.z !== null && c.z !== undefined ? ' · z=' + c.z.toFixed(2) : '');
     var tip = 'IC=' + c.ic.toFixed(3) + '  ' + subLabel
       + '  hit=' + (c.hit_rate !== null ? (c.hit_rate * 100).toFixed(1) + '%' : '?')
-      + '  status=' + st.status;
+      + '  status=' + c.status;
     return '<td class="td-ic ' + cls + colorCls + '" title="' + esc(tip) + '">'
       + c.ic.toFixed(3)
       + '<span style="display:block;font-size:9px;opacity:.6;font-weight:400">' + esc(subLabel) + '</span>'
       + '</td>';
   }
 
-  function reconCell(r, cellMap, exp) {
+  function reconCell(r, cellMap) {
     if (!r.family) return '<span class="recon-na">–</span>';
-    // Check every horizon's significance status — flag if ANY proven cell disagrees
+    // Check every horizon's pre-computed status — flag if ANY proven cell disagrees
     var anyProven = false;
     var anyMismatch = false;
     var isLiq = LIQ_KEYS.indexOf(r.key) !== -1;
 
     HORIZONS.forEach(function (h) {
       var c = cellMap[r.key + ':' + h];
-      var st = cellStatus(c, h, exp, zCrit);
-      if (st.status === 'proven') anyProven = true;
-      if (st.status === 'check_dir') anyMismatch = true;
+      if (!c) return;
+      if (c.status === 'proven') anyProven = true;
+      if (c.status === 'check_dir') anyMismatch = true;
     });
 
     if (!anyProven && !anyMismatch) return '<span class="recon-na">warming</span>';

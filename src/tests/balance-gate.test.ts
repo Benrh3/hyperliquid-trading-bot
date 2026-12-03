@@ -4,13 +4,14 @@
  * Tests cover:
  *   checkBalanceGate — pure gate function in position-sizing.ts
  *   assertBalanceGateInvariant — config validator from config.ts
+ *   assertStopLossPercentInvariant — config validator from config.ts
  *
  * No network calls, no DB, no config file dependency.
  */
 
 import { describe, it, expect } from "vitest";
 import { checkBalanceGate } from "../position-sizing.js";
-import { assertBalanceGateInvariant } from "../config.js";
+import { assertBalanceGateInvariant, assertStopLossPercentInvariant } from "../config.js";
 
 // ── checkBalanceGate ──────────────────────────────────────────────────────────
 
@@ -109,5 +110,29 @@ describe("assertBalanceGateInvariant", () => {
       return "";
     })();
     expect(err).toContain("2×–5×");
+  });
+});
+
+// ── assertStopLossPercentInvariant ──────────────────────────────────────────────
+
+describe("assertStopLossPercentInvariant", () => {
+  it("does not throw for a normal positive value", () => {
+    expect(() => assertStopLossPercentInvariant(2)).not.toThrow();
+    expect(() => assertStopLossPercentInvariant(0.1)).not.toThrow();
+  });
+
+  it("throws when stopLossPercent is zero", () => {
+    // computePositionSize divides intendedRisk by (entryPrice * stopLossPercent / 100);
+    // at 0 that's a division by zero, silently producing Infinity rather than an error.
+    expect(() => assertStopLossPercentInvariant(0)).toThrow(/stopLossPercent/);
+  });
+
+  it("throws when stopLossPercent is negative", () => {
+    expect(() => assertStopLossPercentInvariant(-2)).toThrow(/stopLossPercent/);
+  });
+
+  it("throws when stopLossPercent is not finite", () => {
+    expect(() => assertStopLossPercentInvariant(NaN)).toThrow(/stopLossPercent/);
+    expect(() => assertStopLossPercentInvariant(Infinity)).toThrow(/stopLossPercent/);
   });
 });

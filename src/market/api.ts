@@ -17,6 +17,7 @@ import {
   buildSnapshotsCsv,
   SCORING_HORIZONS_H,
 } from "./scoring.js";
+import { cellStatus, computeZCrit, countTests, dirFamily, expectedSign } from "./signalStatus.js";
 import type { MarketStore } from "./store.js";
 
 /** Short TTL for scorecard cache — recomputing Spearman over 10K rows is fast (~10ms), but no need per-request. */
@@ -46,13 +47,26 @@ export function createMarketRouter(store: MarketStore): Router {
   const router = Router();
 
   // ── GET /api/market/scorecard ──────────────────────────────────────────────
-  // ?format=json  returns JSON array of ScoreCell objects (default: CSV download)
+  // ?format=json  returns JSON array of ScoreCell objects, each carrying a
+  //   pre-computed significance status (status/n_eff/z — see
+  //   src/market/signalStatus.ts), plus the nTests/zCrit used to compute it.
+  //   This is the ONE place status is computed; market.ejs and the Bots
+  //   page both just read it. (default: CSV download, status omitted)
   router.get("/api/market/scorecard", (req, res) => {
     const symbol = typeof req.query.symbol === "string" ? req.query.symbol.toUpperCase() : "HYPE";
     const format = typeof req.query.format === "string" ? req.query.format : "csv";
     const { csv, cells } = getScorecard(store, symbol);
     if (format === "json") {
-      res.json({ symbol, cells });
+      const manifest = loadManifest();
+      const dirByKey = new Map(manifest.metrics.map((m) => [m.key, m.dir ?? null]));
+      const zCrit  = computeZCrit(cells);
+      const nTests = countTests(cells);
+      const cellsWithStatus = cells.map((c) => {
+        const exp = expectedSign(dirFamily(dirByKey.get(c.signal)));
+        const st  = cellStatus(c, c.horizon_h, exp, zCrit);
+        return { ...c, status: st.status, n_eff: st.n_eff, z: st.z };
+      });
+      res.json({ symbol, cells: cellsWithStatus, nTests, zCrit: Number.isFinite(zCrit) ? zCrit : null });
       return;
     }
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
