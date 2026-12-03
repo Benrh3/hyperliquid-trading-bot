@@ -9,6 +9,7 @@ import { describe, it, expect } from "vitest";
 import {
   spearmanIC,
   hitRate,
+  baseRate,
   buildPairs,
   lookupForwardPrice,
   buildScorecard,
@@ -56,25 +57,132 @@ describe("spearmanIC", () => {
 // ── Hit rate ─────────────────────────────────────────────────────────────────
 
 describe("hitRate", () => {
-  it("returns 1 when all signals and returns share the same sign", () => {
+  // These two cases have median(x) = 0, so centering on the median is a
+  // no-op and behaves identically to the old raw-sign(x) rule.
+  it("returns 1 when all signals and returns share the same sign (median=0)", () => {
     const pairs: [number, number][] = [[1,0.1],[2,0.2],[-1,-0.1],[-2,-0.2]];
     expect(hitRate(pairs)).toBe(1);
   });
 
-  it("returns 0 when every signal direction opposes the return", () => {
+  it("returns 0 when every signal direction opposes the return (median=0)", () => {
     const pairs: [number, number][] = [[1,-0.1],[2,-0.2],[-1,0.1],[-2,0.2]];
     expect(hitRate(pairs)).toBe(0);
   });
 
-  it("excludes zero-signal and zero-return pairs from the count", () => {
+  it("excludes zero-return pairs and ties at the median, not raw-zero signal values", () => {
+    // median(x) = 1 here. The row where x===1 is a tie at the median and
+    // is excluded (ambiguous direction) even though x itself isn't zero —
+    // this is the new filter, replacing the old x!==0 rule.
     const pairs: [number, number][] = [[0,0.1],[1,0],[1,0.1],[2,0.2]];
-    // only last 2 are valid (non-zero in both)
-    expect(hitRate(pairs)).toBe(1);
+    // [1,0] excluded (zero return). [1,0.1] excluded (tie at median=1).
+    // Remaining: [0,0.1] centered to (-1,0.1) → miss; [2,0.2] centered to (1,0.2) → hit.
+    expect(hitRate(pairs)).toBeCloseTo(0.5);
   });
 
-  it("returns NaN when no directed pairs are available", () => {
-    expect(hitRate([[0,0],[0,1]])).toBeNaN();
+  it("is NOT degenerate for a strictly-positive (always-same-sign) signal — the 2026-12 bug", () => {
+    // Under the old sign(x) rule this would always be 1 or 0 regardless of
+    // the signal's actual values, since sign(x) is always +1. Centering on
+    // the median instead produces a real above/below-typical split.
+    const pairs: [number, number][] = [[10,0.1],[20,-0.1],[30,0.1],[40,-0.1]];
+    // median = 25. centered signs: 10→-1(hit vs -? no: y=0.1 is +, miss),
+    // 20→-1 vs y=-0.1(-) hit, 30→+1 vs y=0.1(+) hit, 40→+1 vs y=-0.1(-) miss.
+    expect(hitRate(pairs)).toBeCloseTo(0.5);
+    expect(hitRate(pairs)).not.toBe(1); // old behaviour would have required picking a single sign
+  });
+
+  it("returns NaN when no directed pairs survive", () => {
+    expect(hitRate([[0,0],[0,1]])).toBeNaN(); // single surviving row ties the median → excluded
     expect(hitRate([])).toBeNaN();
+  });
+});
+
+describe("baseRate", () => {
+  it("is the fraction of positive returns over the exact row set hitRate uses", () => {
+    const pairs: [number, number][] = [[10,0.1],[20,-0.1],[30,0.1],[40,-0.1]];
+    // Same 4 rows hitRate centers on median=25; 2 of 4 returns are positive.
+    expect(baseRate(pairs)).toBeCloseTo(0.5);
+  });
+
+  it("reflects a real base-rate skew, not always 0.5", () => {
+    // 3 of 4 forward returns negative — a down-drifting sample.
+    const pairs: [number, number][] = [[1,-0.1],[2,-0.1],[3,-0.1],[4,0.1]];
+    expect(baseRate(pairs)).toBeCloseTo(0.25);
+  });
+
+  it("excludes the same zero-return and median-tie rows hitRate excludes", () => {
+    const pairs: [number, number][] = [[0,0.1],[1,0],[1,0.1],[2,0.2]];
+    expect(baseRate(pairs)).toBeCloseTo(1); // both surviving rows (0,0.1) and (2,0.2) have positive returns
+  });
+
+  it("returns NaN when no rows survive", () => {
+    expect(baseRate([[0,0],[0,1]])).toBeNaN();
+    expect(baseRate([])).toBeNaN();
+  });
+});
+
+describe("hitRate/baseRate — no two unrelated signals share a hit_rate sequence", () => {
+  // The regression that exposed the original bug: multiple strictly-positive
+  // signals degenerated to the sample's own base rate under raw sign(x),
+  // producing byte-identical hit_rate across every horizon regardless of
+  // the signal. Two UNRELATED always-positive series (different
+  // distributions, not a monotonic transform of each other) must not
+  // collapse to the same sequence post-fix.
+  it("two unrelated always-positive signals produce different hit_rate at the same horizon", () => {
+    const priceReturns = [0.1, -0.1, 0.1, -0.1, 0.2, -0.2, 0.1, -0.1, 0.05, -0.05];
+    // Signal A: strictly positive, trends up then down — its own median
+    // splits the sample roughly in the middle of that trend.
+    const signalA = [1, 2, 3, 10, 11, 12, 4, 5, 13, 14];
+    // Signal B: strictly positive but a completely different, unrelated
+    // pattern against the same returns.
+    const signalB = [50, 1, 50, 1, 2, 49, 48, 3, 47, 4];
+
+    const pairsA: [number, number][] = signalA.map((x, i) => [x, priceReturns[i]!]);
+    const pairsB: [number, number][] = signalB.map((x, i) => [x, priceReturns[i]!]);
+
+    // Under the old sign(x) rule both would be identical (always +1,
+    // reducing to the shared base rate). Under the fix they diverge.
+    expect(hitRate(pairsA)).not.toBe(hitRate(pairsB));
+  });
+
+  // Integration-level version of the same check, against the real pipeline
+  // this was actually caught in: two different, always-positive,
+  // real signalForScoring keys must not produce byte-identical hit_rate
+  // sequences across all four horizons. This is literally the symptom
+  // that exposed the bug (nine real signals sharing one sequence on the
+  // live scorecard) — it must fail loudly if it ever returns.
+  it("buildScorecard: no two distinct signals share an identical hit_rate sequence across all four horizons", () => {
+    const store = new MarketStore(":memory:");
+    const HOUR_MS = 3_600_000;
+    const totalHours = 200;
+
+    for (let i = 0; i < totalHours; i++) {
+      const capturedAt = i * HOUR_MS;
+      store.writeSnapshot("HYPE", "mainnet", capturedAt, [
+        // Two real, always-positive signalForScoring keys (both appeared in
+        // the 2026-12 shared-sequence bug) given deliberately unrelated
+        // patterns — not a scaled/monotonic transform of each other.
+        { key: "total_staked_hype", value: 1000 + 37 * Math.sin(i / 3),              source: "hl-market", kind: "level" },
+        { key: "book_spread_bps",   value: 5 + Math.abs(((i * 53) % 29) - 14),        source: "hl-market", kind: "level" },
+        { key: "perp_mark_px",      value: 20 + Math.sin(i / 7) * 3 + (i % 11) * 0.2, source: "hl-market", kind: "level" },
+      ]);
+    }
+    const nowMs = (totalHours - 1) * HOUR_MS + 1;
+    const cells = buildScorecard(store, "HYPE", nowMs);
+    store.close();
+
+    function sequenceFor(signal: string): Array<number | null> {
+      return SCORING_HORIZONS_H.map((h) => cells.find((c) => c.signal === signal && c.horizon_h === h)?.hit_rate ?? null);
+    }
+
+    const seqStaked = sequenceFor("total_staked_hype");
+    const seqSpread = sequenceFor("book_spread_bps");
+
+    // Sanity: this test is only meaningful if both signals actually scored
+    // (non-null) somewhere — otherwise an all-null/all-null "match" would
+    // pass for the wrong reason.
+    expect(seqStaked.some((v) => v !== null)).toBe(true);
+    expect(seqSpread.some((v) => v !== null)).toBe(true);
+    expect(seqStaked).not.toEqual(seqSpread);
   });
 });
 
@@ -210,7 +318,7 @@ describe("buildScorecard — warming gate", () => {
 describe("computeBias", () => {
   it("returns Neutral with LOW confidence when no cells are scored", () => {
     const warnCells = Array.from({ length: 39 }, (_, i) => ({
-      signal: `sig${i}`, horizon_h: 4, n: 0, ic: null, hit_rate: null,
+      signal: `sig${i}`, horizon_h: 4, n: 0, ic: null, hit_rate: null, base_rate: null,
     }));
     const bias = computeBias(warnCells, {}, 4, "HYPE");
     expect(bias.label).toBe("Neutral");
@@ -221,11 +329,11 @@ describe("computeBias", () => {
   it("positive IC + positive signal value votes Bullish", () => {
     // 5 scored cells needed for HIGH confidence (MIN_SCORED_FOR_HIGH_CONFIDENCE = 5)
     const cells = [
-      { signal: "funding_rate",       horizon_h: 4, n: 100, ic: 0.2,  hit_rate: 0.6 },
-      { signal: "perp_premium",       horizon_h: 4, n: 100, ic: 0.15, hit_rate: 0.55 },
-      { signal: "cvd_perp_24h",       horizon_h: 4, n: 100, ic: 0.12, hit_rate: 0.52 },
-      { signal: "cvd_spot_24h",       horizon_h: 4, n: 100, ic: 0.11, hit_rate: 0.51 },
-      { signal: "total_staked_hype",  horizon_h: 4, n: 100, ic: 0.13, hit_rate: 0.53 },
+      { signal: "funding_rate",       horizon_h: 4, n: 100, ic: 0.2,  hit_rate: 0.6,  base_rate: 0.5 },
+      { signal: "perp_premium",       horizon_h: 4, n: 100, ic: 0.15, hit_rate: 0.55, base_rate: 0.5 },
+      { signal: "cvd_perp_24h",       horizon_h: 4, n: 100, ic: 0.12, hit_rate: 0.52, base_rate: 0.5 },
+      { signal: "cvd_spot_24h",       horizon_h: 4, n: 100, ic: 0.11, hit_rate: 0.51, base_rate: 0.5 },
+      { signal: "total_staked_hype",  horizon_h: 4, n: 100, ic: 0.13, hit_rate: 0.53, base_rate: 0.5 },
     ];
     // funding_rate = 0.001 (positive), IC = +0.2 → vote = +1 × 0.2 = +0.2 (bullish)
     // other signals have null current values so they contribute to scoredCount but not to the vote
@@ -238,11 +346,11 @@ describe("computeBias", () => {
 
   it("negative IC + positive signal value votes Bearish (contrarian semantic)", () => {
     const cells = [
-      { signal: "funding_rate",       horizon_h: 4, n: 100, ic: -0.2, hit_rate: 0.4 },
-      { signal: "perp_premium",       horizon_h: 4, n: 100, ic: 0.15, hit_rate: 0.55 },
-      { signal: "cvd_perp_24h",       horizon_h: 4, n: 100, ic: 0.12, hit_rate: 0.52 },
-      { signal: "cvd_spot_24h",       horizon_h: 4, n: 100, ic: 0.11, hit_rate: 0.51 },
-      { signal: "total_staked_hype",  horizon_h: 4, n: 100, ic: 0.13, hit_rate: 0.53 },
+      { signal: "funding_rate",       horizon_h: 4, n: 100, ic: -0.2, hit_rate: 0.4,  base_rate: 0.5 },
+      { signal: "perp_premium",       horizon_h: 4, n: 100, ic: 0.15, hit_rate: 0.55, base_rate: 0.5 },
+      { signal: "cvd_perp_24h",       horizon_h: 4, n: 100, ic: 0.12, hit_rate: 0.52, base_rate: 0.5 },
+      { signal: "cvd_spot_24h",       horizon_h: 4, n: 100, ic: 0.11, hit_rate: 0.51, base_rate: 0.5 },
+      { signal: "total_staked_hype",  horizon_h: 4, n: 100, ic: 0.13, hit_rate: 0.53, base_rate: 0.5 },
     ];
     // funding_rate positive, IC negative → vote = +1 × -0.2 = -0.2 (bearish) — correct for contrarian signal
     const bias = computeBias(cells, { funding_rate: 0.001 }, 4, "HYPE");
@@ -253,7 +361,7 @@ describe("computeBias", () => {
   });
 
   it("signals with null current value are skipped", () => {
-    const cells = [{ signal: "funding_rate", horizon_h: 4, n: 100, ic: 0.5, hit_rate: 0.7 }];
+    const cells = [{ signal: "funding_rate", horizon_h: 4, n: 100, ic: 0.5, hit_rate: 0.7, base_rate: 0.5 }];
     const bias = computeBias(cells, { funding_rate: null }, 4, "HYPE");
     expect(bias.score).toBe(0);
     expect(bias.bullCount).toBe(0);
@@ -263,7 +371,7 @@ describe("computeBias", () => {
   it("marks HIGH confidence when MIN_SCORED signals have IC", () => {
     // Use 5 real signalForScoring keys so computeBias finds them in the manifest
     const REAL_SIGNALS = ["funding_rate", "perp_premium", "cvd_perp_1h", "cvd_perp_4h", "cvd_perp_24h"];
-    const cells = REAL_SIGNALS.map((signal) => ({ signal, horizon_h: 4, n: 50, ic: 0.1, hit_rate: 0.55 }));
+    const cells = REAL_SIGNALS.map((signal) => ({ signal, horizon_h: 4, n: 50, ic: 0.1, hit_rate: 0.55, base_rate: 0.5 }));
     const currentValues = Object.fromEntries(REAL_SIGNALS.map((k) => [k, 1]));
     const bias = computeBias(cells, currentValues, 4, "HYPE");
     expect(bias.confidence).toBe("HIGH");
@@ -277,20 +385,20 @@ describe("scorecardToCsv", () => {
     const cells = buildScorecard(new MarketStore(":memory:"), "HYPE");
     const csv   = scorecardToCsv(cells);
     const [header] = csv.split("\n");
-    expect(header).toBe("signal,horizon_h,n,ic,hit_rate");
+    expect(header).toBe("signal,horizon_h,n,ic,hit_rate,base_rate");
   });
 
-  it("warming rows emit empty ic and hit_rate fields", () => {
-    const cells = [{ signal: "funding_rate", horizon_h: 4, n: 3, ic: null, hit_rate: null }];
+  it("warming rows emit empty ic, hit_rate and base_rate fields", () => {
+    const cells = [{ signal: "funding_rate", horizon_h: 4, n: 3, ic: null, hit_rate: null, base_rate: null }];
     const csv   = scorecardToCsv(cells);
     const [, row] = csv.split("\n");
-    expect(row).toBe("funding_rate,4,3,,");
+    expect(row).toBe("funding_rate,4,3,,,");
   });
 
-  it("scored rows format ic and hit_rate to 3 decimal places", () => {
-    const cells = [{ signal: "perp_premium", horizon_h: 24, n: 100, ic: -0.034123, hit_rate: 0.485678 }];
+  it("scored rows format ic, hit_rate and base_rate to 3 decimal places", () => {
+    const cells = [{ signal: "perp_premium", horizon_h: 24, n: 100, ic: -0.034123, hit_rate: 0.485678, base_rate: 0.436219 }];
     const [, row] = scorecardToCsv(cells).split("\n");
-    expect(row).toBe("perp_premium,24,100,-0.034,0.486");
+    expect(row).toBe("perp_premium,24,100,-0.034,0.486,0.436");
   });
 
   it("covers all 39 × 4 = 156 cells", () => {

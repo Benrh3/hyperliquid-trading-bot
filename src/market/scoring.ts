@@ -56,15 +56,63 @@ export function spearmanIC(pairs: ReadonlyArray<[number, number]>): number {
   return pearson(rankValues(xs), rankValues(ys));
 }
 
+function median(values: ReadonlyArray<number>): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
+}
+
 /**
- * Hit rate: fraction of pairs where sign(signal) === sign(return).
- * Pairs where either is zero are excluded (ambiguous direction).
+ * The row set hitRate and baseRate both compute over, guaranteeing they're
+ * directly comparable: finite, non-zero-return pairs, median-centered on
+ * the signal value, with exact ties at the median excluded (ambiguous
+ * direction — the same role the old x!==0 filter played before centering
+ * existed).
+ *
+ * Centering on the sample median — not raw sign(x), and not a fixed 0 —
+ * because a strictly-positive level quantity (e.g. total_staked_hype) has
+ * sign(x) always +1, degenerating hitRate into the sample's own base rate
+ * of positive returns regardless of the signal (found 2026-12: nine
+ * unrelated signals shared a byte-identical hit_rate sequence for exactly
+ * this reason). The median mirrors what spearmanIC already does — a
+ * full-sample, rank-based statistic — so a level signal gets a meaningful
+ * above/below-typical split instead of a baseline that never varies.
+ * Measured regression check before adopting this universally: most
+ * already-signed signals (book_imbalance, cvd_perp_*) shift by under a
+ * percentage point, but perp_premium moves 2.7pp at 168h and
+ * cvd_spot_24h moves up to 5.1pp — their medians are not actually zero
+ * (persistent order-flow skew, CVD drift), so centering on the true
+ * median is a real correction for them too, not just the level signals.
  */
+function centeredPairs(pairs: ReadonlyArray<[number, number]>): Array<[number, number]> {
+  const valid = pairs.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y) && y !== 0);
+  if (valid.length === 0) return [];
+  const med = median(valid.map(([x]) => x));
+  return valid.filter(([x]) => x !== med).map(([x, y]): [number, number] => [x - med, y]);
+}
+
+/** Hit rate: fraction of pairs where sign(signal − median) === sign(return). */
 export function hitRate(pairs: ReadonlyArray<[number, number]>): number {
-  const directed = pairs.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y) && x !== 0 && y !== 0);
-  if (directed.length === 0) return NaN;
-  const hits = directed.filter(([x, y]) => Math.sign(x) === Math.sign(y)).length;
-  return hits / directed.length;
+  const centered = centeredPairs(pairs);
+  if (centered.length === 0) return NaN;
+  const hits = centered.filter(([xc, y]) => Math.sign(xc) === Math.sign(y)).length;
+  return hits / centered.length;
+}
+
+/**
+ * The null hitRate should be read against: fraction of forward returns
+ * that were positive, over the exact same row set hitRate used (see
+ * centeredPairs). NOT 0.5 — HYPE's own realized drift over a given sample
+ * can sit well away from an even split, so comparing a hit_rate to 50%
+ * can read a signal backwards (e.g. 43.6% positive at 168h over a
+ * down-drifting window: a signal scoring 0.50 there is beating chance,
+ * not matching it).
+ */
+export function baseRate(pairs: ReadonlyArray<[number, number]>): number {
+  const centered = centeredPairs(pairs);
+  if (centered.length === 0) return NaN;
+  const positives = centered.filter(([, y]) => y > 0).length;
+  return positives / centered.length;
 }
 
 // ── Forward-return computation ────────────────────────────────────────────────
@@ -128,6 +176,8 @@ export interface ScoreCell {
   n:         number;
   ic:        number | null;
   hit_rate:  number | null;
+  /** The null hit_rate should be read against — see baseRate(). Not 0.5. */
+  base_rate: number | null;
 }
 
 /**
@@ -152,16 +202,18 @@ export function buildScorecard(
       const pairs     = buildPairs(sigSeries, priceSeries, horizonMs, nowMs);
       const n         = pairs.length;
       if (n < MIN_N) {
-        cells.push({ signal: sig.key, horizon_h: h, n, ic: null, hit_rate: null });
+        cells.push({ signal: sig.key, horizon_h: h, n, ic: null, hit_rate: null, base_rate: null });
       } else {
         const ic       = spearmanIC(pairs);
         const hr       = hitRate(pairs);
+        const br       = baseRate(pairs);
         cells.push({
           signal:    sig.key,
           horizon_h: h,
           n,
-          ic:       Number.isFinite(ic) ? ic : null,
-          hit_rate: Number.isFinite(hr) ? hr : null,
+          ic:        Number.isFinite(ic) ? ic : null,
+          hit_rate:  Number.isFinite(hr) ? hr : null,
+          base_rate: Number.isFinite(br) ? br : null,
         });
       }
     }
@@ -285,11 +337,12 @@ export function computeBias(
 
 /** Render scorecard as CSV matching scorecard.sample.csv shape. */
 export function scorecardToCsv(cells: ReadonlyArray<ScoreCell>): string {
-  const lines = ["signal,horizon_h,n,ic,hit_rate"];
+  const lines = ["signal,horizon_h,n,ic,hit_rate,base_rate"];
   for (const c of cells) {
-    const ic  = c.ic       !== null ? c.ic.toFixed(3)       : "";
-    const hr  = c.hit_rate !== null ? c.hit_rate.toFixed(3) : "";
-    lines.push(`${c.signal},${c.horizon_h},${c.n},${ic},${hr}`);
+    const ic  = c.ic        !== null ? c.ic.toFixed(3)        : "";
+    const hr  = c.hit_rate  !== null ? c.hit_rate.toFixed(3)  : "";
+    const br  = c.base_rate !== null ? c.base_rate.toFixed(3) : "";
+    lines.push(`${c.signal},${c.horizon_h},${c.n},${ic},${hr},${br}`);
   }
   return lines.join("\n") + "\n";
 }

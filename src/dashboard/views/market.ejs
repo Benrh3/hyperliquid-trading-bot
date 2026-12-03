@@ -1343,7 +1343,7 @@
         <li><strong>Book imbalance</strong> — ratio of resting buy vs sell orders; hints at near-term pressure.</li>
         <li><strong>Long/short ratio</strong> — proportion of accounts positioned long vs short (crowd positioning).</li>
         <li><strong>IC (Information Coefficient)</strong> — Spearman rank correlation between a signal's value and future price return. Measures predictive power.</li>
-        <li><strong>Hit rate</strong> — fraction of times the signal's direction matched the subsequent price move.</li>
+        <li><strong>Hit rate</strong> — fraction of times the signal (relative to its own sample median — not raw sign, since a strictly-positive signal would never be "negative") matched the subsequent price move's direction. Compare it against <strong>base rate</strong> on the same cell, not against 50% — HYPE's own historical drift over a given sample is rarely an even split, so a hit rate near 50% is beating chance when the base rate is below it, and only matching chance when the two agree.</li>
         <li><strong>BPS</strong> — basis points; 1 bps = 0.01%.</li>
         <li><strong>PP</strong> — percentage points; the arithmetic difference between two percentages.</li>
         <li><strong>Confidence</strong> — stays LOW until signals are IC-proven (|IC| &#8805; 0.10 over enough hourly pairs). HIGH means the signals have demonstrated predictive power.</li>
@@ -3961,8 +3961,14 @@
     var cls = c.status === 'proven' ? 'ic-proven' : 'ic-warming';
     var colorCls = c.ic > 0 ? ' ic-pos' : c.ic < 0 ? ' ic-neg' : '';
     var subLabel = 'n=' + c.n + ' · neff=' + c.n_eff + (c.z !== null && c.z !== undefined ? ' · z=' + c.z.toFixed(2) : '');
+    // hit_rate's null is base_rate, not 50% — HYPE's own realized drift
+    // over this sample can sit well away from an even split, so showing
+    // hit_rate alone invites comparing it to 0.5, which can read backwards.
+    var hitStr = c.hit_rate !== null
+      ? (c.hit_rate * 100).toFixed(1) + '% (vs ' + (c.base_rate !== null ? (c.base_rate * 100).toFixed(1) + '%' : '?') + ' base rate)'
+      : '?';
     var tip = 'IC=' + c.ic.toFixed(3) + '  ' + subLabel
-      + '  hit=' + (c.hit_rate !== null ? (c.hit_rate * 100).toFixed(1) + '%' : '?')
+      + '  hit=' + hitStr
       + '  status=' + c.status;
     return '<td class="td-ic ' + cls + colorCls + '" title="' + esc(tip) + '">'
       + c.ic.toFixed(3)
