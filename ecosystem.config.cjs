@@ -43,7 +43,18 @@ module.exports = {
       exec_mode: "fork",
       autorestart: true,
       watch: false,
-      max_memory_restart: "128M",
+      // 128M was set by comparing V8 heap (~110MB, from the poller's own
+      // heap-usage log) against this limit — but pm2 measures process RSS,
+      // not V8 heap, and RSS runs well above heap for any Node process.
+      // Healthy RSS here is ~218MB; 128M fired on every normal cycle,
+      // producing 12,591+ restarts with zero actual leaks (the heap log
+      // stayed flat at 109-114MB throughout). 512M — not 256M — because the
+      // one confirmed real leak (Aug 2026) reached 238MB before climbing
+      // further; 256M sits too close to normal 218MB RSS to tell a leak
+      // apart from a busy cycle. This cap is a backstop against a runaway,
+      // not a tripwire at normal load — the heap-usage log is the actual
+      // leak detector.
+      max_memory_restart: "512M",
       env: {
         NODE_ENV: "production",
       },
