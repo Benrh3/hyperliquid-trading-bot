@@ -7,6 +7,7 @@ import { alignFundingRows } from "../chart-utils.js";
 import { makeCacheKey, isValidCoin, isValidInterval } from "../candle-cache-utils.js";
 import { InfoClient, HttpTransport } from "@nktkas/hyperliquid";
 import { CANDLE_STRATEGIES, STRATEGY_REGISTRY } from "../strategy/registry.js";
+import { STRUCTURAL_DEFAULT_FUNDING_RATE } from "../strategy/funding-extreme.js";
 import { generateParamGrid } from "../strategy/param-grid.js";
 import { INDICATOR_REGISTRY } from "../strategy/indicators.js";
 import { saveCustomDef, deleteCustomDef, customDefToRegistryEntry } from "../strategy/custom-strategy.js";
@@ -1072,19 +1073,17 @@ export function createRouter(
     let hypeMarkPrice: number | null = null;
     const matrix = fundingMatrix?.getMatrix();
     if (matrix) {
-      const hypeEntry = matrix.coins.find((c: { coin: string }) => c.coin === "HYPE") as
-        { rates?: { hyperliquid?: number; dydx?: number }; spread?: number; markPriceUsd?: number } | undefined;
+      const hypeEntry = matrix.coins.find((c) => c.coin === "HYPE");
       if (hypeEntry) {
-        hypeHlRate    = (hypeEntry.rates?.hyperliquid   ?? null) as number | null;
-        hypeDydxRate  = (hypeEntry.rates?.dydx          ?? null) as number | null;
-        hypeSpread    = (hypeEntry.spread               ?? null) as number | null;
-        hypeMarkPrice = hypeEntry.markPriceUsd          ?? null;
+        hypeHlRate    = hypeEntry.rates.hyperliquid;
+        hypeDydxRate  = hypeEntry.rates.dydx;
+        hypeSpread    = hypeEntry.spread;
+        hypeMarkPrice = hypeEntry.markPriceUsd;
       }
     }
-    const DEFAULT_RATE = 0.0001; // 0.01 %/hr
-    const xDefault = hypeHlRate !== null ? hypeHlRate / DEFAULT_RATE : null;
+    const xDefault = hypeHlRate !== null ? hypeHlRate / STRUCTURAL_DEFAULT_FUNDING_RATE : null;
 
-    // HYPE price — funding matrix has markPriceUsd for all matrix coins (always includes HYPE)
+    // HYPE price — funding matrix carries a real markPriceUsd per entry when HYPE is in its top-N-by-OI set
     const hypePrice = hypeMarkPrice
       ?? state.lastPrices["HYPE"]?.mid
       ?? (coins[0] === "HYPE" ? state.lastPrices[coins[0]]?.mid : null)

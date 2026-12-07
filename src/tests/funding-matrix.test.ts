@@ -123,6 +123,14 @@ describe("buildMatrixEntries", () => {
     expect(btc.bestPair).toBe("hyperliquid_short_dydx_long"); // HL rate higher
   });
 
+  it("surfaces markPriceUsd on every entry, preferring HL when both venues report it", () => {
+    const entries = buildMatrixEntries(hl, dydx, 10);
+    const btc  = entries.find((e) => e.coin === "BTC")!;
+    const avax = entries.find((e) => e.coin === "AVAX")!; // HL-absent — falls back to dYdX's price
+    expect(btc.markPriceUsd).toBeCloseTo(95_000);
+    expect(avax.markPriceUsd).toBeCloseTo(40);
+  });
+
   it("sets spread and bestPair to null when only one venue present", () => {
     const entries = buildMatrixEntries(hl, dydx, 10);
     const sol  = entries.find((e) => e.coin === "SOL")!;

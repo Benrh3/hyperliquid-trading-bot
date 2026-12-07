@@ -95,6 +95,8 @@ export interface MatrixEntry {
   spread:   number | null;
   /** Which pair maximises collected funding — null when either rate is missing. */
   bestPair: "hyperliquid_short_dydx_long" | "dydx_short_hyperliquid_long" | null;
+  /** Mark price in USD, preferring Hyperliquid's quote — null when neither venue reports one. */
+  markPriceUsd: number | null;
 }
 
 export interface FundingMatrix {
@@ -149,8 +151,9 @@ export function buildMatrixEntries(
 
     const spread    = computeSpread(hlRate, dydxRate);
     const bestPair  = computeBestPair(hlRate, dydxRate);
+    const markPriceUsd = safeNum(hlCoins.get(coin)?.markPriceUsd) ?? safeNum(dydxCoins.get(coin)?.markPriceUsd) ?? null;
 
-    return { coin, oiUsd, rates: { hyperliquid: hlRate, dydx: dydxRate }, spread, bestPair };
+    return { coin, oiUsd, rates: { hyperliquid: hlRate, dydx: dydxRate }, spread, bestPair, markPriceUsd };
   });
 }
 

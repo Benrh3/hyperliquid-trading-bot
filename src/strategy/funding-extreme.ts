@@ -26,6 +26,9 @@ import type { Strategy } from "./base.js";
 
 export const SIGNAL_KEY = "funding_rate";
 
+/** The mass-point protocol default hourly funding rate (1.25e-5/hr). Single source of truth. */
+export const STRUCTURAL_DEFAULT_FUNDING_RATE = 0.0000125;
+
 export interface FundingExtremeParams {
   /** The mass-point protocol default funding rate (≈ 1.25e-5 /h). */
   defaultRate:         number;
