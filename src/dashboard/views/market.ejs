@@ -4001,6 +4001,19 @@
     return '<span class="recon-ok" title="IC sign matches expected direction, corrected for effective sample size and multiple testing">✓</span>';
   }
 
+  // ── Tab activation (lazy init) ────────────────────────────────────────────
+  // Attached FIRST and before anything else in this IIFE that could throw —
+  // if a later top-level statement in this same script ever threw
+  // synchronously (e.g. a missing element), it must not be able to prevent
+  // this listener from being attached and leave the tab stuck on "Loading…"
+  // forever with no way to retry short of a full page reload.
+  var sigInited = false;
+  document.querySelector('.market-tab[data-tab="signals"]').addEventListener('click', function () {
+    if (sigInited) return;
+    sigInited = true;
+    fetchData();
+  });
+
   // ── Controls ──────────────────────────────────────────────────────────────
   document.getElementById('sig-sort-hz').addEventListener('change', function (e) {
     sortHz = parseInt(e.target.value, 10);
@@ -4015,14 +4028,6 @@
       b.classList.toggle('active', b === btn);
     });
     render();
-  });
-
-  // ── Tab activation (lazy init) ────────────────────────────────────────────
-  var sigInited = false;
-  document.querySelector('.market-tab[data-tab="signals"]').addEventListener('click', function () {
-    if (sigInited) return;
-    sigInited = true;
-    fetchData();
   });
 
 })();
