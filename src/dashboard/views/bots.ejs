@@ -581,14 +581,16 @@
       totalPnl += bp;
       if (b.live) liveCount++; else paperCount++;
       if (b.status === 'running') runningCount++;
-      if (bp > bestPnl) { bestPnl = bp; bestBot = b; }
+      // Floor: a bot with zero trades/periods has not performed at all, so it
+      // cannot be "best" by default — only rank bots that have actually traded.
+      if (isActive(b) && bp > bestPnl) { bestPnl = bp; bestBot = b; }
       if (STRATEGY_REQUIRES_SIGNALS[b.strategyId]) shadowBot = b;
     }
 
     var bestVal = bestBot ? fmtPnl(bestPnl) : '—';
     var bestSub = bestBot
       ? esc(bestBot.displayName) + ' · ' + esc(bestBot.coin)
-      : 'no bots yet';
+      : (bots.length > 0 ? 'no active bots' : 'no bots yet');
 
     var shadowVal, shadowSub;
     if (shadowBot) {
