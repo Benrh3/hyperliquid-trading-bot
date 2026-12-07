@@ -573,6 +573,14 @@
             ' · ' + wf.pctBeatBH.toFixed(0) + '% beat B&H · ' + wf.coin;
           stratSubEl.style.fontStyle = 'normal';
         }
+      } else if (d.wfAttemptedAt) {
+        /* A walk-forward WAS run, but none cleared OOS Sharpe > 0 — say so
+           plainly rather than naming a losing strategy "best". */
+        if (stratValEl) stratValEl.innerHTML = '<span style="color:var(--muted)">—</span>';
+        if (stratSubEl) {
+          stratSubEl.textContent = 'No walk-forward has cleared OOS Sharpe > 0 yet';
+          stratSubEl.style.fontStyle = 'italic';
+        }
       }
 
       /* 5. Signal Health */

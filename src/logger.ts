@@ -23,6 +23,17 @@ export interface TradeRow {
   live: number | null;
 }
 
+/** Most-recent walk-forward aggregate — see wf_cache table (migration 020). */
+export interface WfCache {
+  strategyId:          string;
+  strategyName:        string;
+  coin:                string;
+  meanOosSharpe:       number;
+  meanOosReturnPct:    number;
+  pctBeatBH:           number;
+  runAt:               number;
+}
+
 interface EventRow {
   id: number;
   module: string;
@@ -143,7 +154,7 @@ export class Logger {
     this.db.pragma("busy_timeout = 5000");
 
     // Load all migrations in order
-    for (const file of ["001_init.sql", "002_funding_matrix.sql", "006_funding_spread_history.sql", "008_trades_bot_id.sql", "009_trades_fees.sql", "010_spread_history_hourly.sql", "012_bot_archive.sql", "013_trades_live.sql", "015_settled_funding.sql", "016_research_log.sql", "017_research_log_add_plain_terms.sql", "018_candles.sql"]) {
+    for (const file of ["001_init.sql", "002_funding_matrix.sql", "006_funding_spread_history.sql", "008_trades_bot_id.sql", "009_trades_fees.sql", "010_spread_history_hourly.sql", "012_bot_archive.sql", "013_trades_live.sql", "015_settled_funding.sql", "016_research_log.sql", "017_research_log_add_plain_terms.sql", "018_candles.sql", "020_wf_cache.sql"]) {
       const p = join(process.cwd(), "migrations", file);
       if (existsSync(p)) {
         try { this.db.exec(readFileSync(p, "utf-8")); }
@@ -709,6 +720,35 @@ export class Logger {
     return this.db
       .prepare("SELECT * FROM bot_archive WHERE id = ?")
       .get(id) as ArchivedBotRow | null;
+  }
+
+  /** Most-recent walk-forward aggregate, single row — backs the Overview "Best Strategy" tile. */
+  getWfCache(): WfCache | null {
+    const row = this.db.prepare("SELECT * FROM wf_cache WHERE id = 1").get() as
+      | { strategy_id: string; strategy_name: string; coin: string; mean_oos_sharpe: number;
+          mean_oos_return_pct: number; pct_beat_bh: number; run_at: number }
+      | undefined;
+    if (!row) return null;
+    return {
+      strategyId:       row.strategy_id,
+      strategyName:     row.strategy_name,
+      coin:             row.coin,
+      meanOosSharpe:    row.mean_oos_sharpe,
+      meanOosReturnPct: row.mean_oos_return_pct,
+      pctBeatBH:        row.pct_beat_bh,
+      runAt:            row.run_at,
+    };
+  }
+
+  saveWfCache(v: WfCache): void {
+    this.db.prepare(`
+      INSERT INTO wf_cache (id, strategy_id, strategy_name, coin, mean_oos_sharpe, mean_oos_return_pct, pct_beat_bh, run_at)
+      VALUES (1, @strategyId, @strategyName, @coin, @meanOosSharpe, @meanOosReturnPct, @pctBeatBH, @runAt)
+      ON CONFLICT(id) DO UPDATE SET
+        strategy_id = excluded.strategy_id, strategy_name = excluded.strategy_name, coin = excluded.coin,
+        mean_oos_sharpe = excluded.mean_oos_sharpe, mean_oos_return_pct = excluded.mean_oos_return_pct,
+        pct_beat_bh = excluded.pct_beat_bh, run_at = excluded.run_at
+    `).run(v);
   }
 
   /**

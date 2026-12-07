@@ -1,6 +1,5 @@
 import { Router } from "express";
 import { join } from "path";
-import { readFileSync, writeFileSync } from "fs";
 import { RSI } from "technicalindicators";
 import { config, coins } from "../config.js";
 import { runBacktest, fetchCandles, fetchCandlesByRange, runFundingBasisBacktest, fetchFundingHistory, attachSignals, BACKTEST_INTERVAL_MS, resolveEffectiveStop } from "../backtest.js";
@@ -12,7 +11,7 @@ import { generateParamGrid } from "../strategy/param-grid.js";
 import { INDICATOR_REGISTRY } from "../strategy/indicators.js";
 import { saveCustomDef, deleteCustomDef, customDefToRegistryEntry } from "../strategy/custom-strategy.js";
 import type { CustomStrategyDef } from "../strategy/custom-strategy.js";
-import type { Logger } from "../logger.js";
+import type { Logger, WfCache } from "../logger.js";
 import type { BotState } from "./server.js";
 import type { Strategy } from "../strategy/base.js";
 import type { Feed } from "../feed.js";
@@ -206,33 +205,12 @@ function formatUptime(seconds: number): string {
   return `${h}h ${m}m ${s}s`;
 }
 
-// Most-recent walk-forward aggregate — persisted to data/wf-cache.json so it
-// survives restarts.  Loaded once at module import time.
-const WF_CACHE_PATH = "data/wf-cache.json";
-
-type WfCache = {
-  strategyId:          string;
-  strategyName:        string;
-  coin:                string;
-  meanOosSharpe:       number;
-  meanOosReturnPct:    number;
-  pctBeatBH:           number;
-  runAt:               number;
-};
-
-function loadWfCache(): WfCache | null {
-  try {
-    return JSON.parse(readFileSync(WF_CACHE_PATH, "utf-8")) as WfCache;
-  } catch {
-    return null;
-  }
-}
-
-function saveWfCache(v: WfCache): void {
-  try { writeFileSync(WF_CACHE_PATH, JSON.stringify(v)); } catch { /* ignore write errors */ }
-}
-
-let lastWalkForward: WfCache | null = loadWfCache();
+// Most-recent walk-forward aggregate — backs the Overview "Best Strategy" tile.
+// Persisted in bot.db (wf_cache table, see Logger.getWfCache/saveWfCache) rather
+// than a flat file, so it survives restarts and is covered by the DB backup.
+// A floor (meanOosSharpe > 0) is applied where this is read for display — see
+// the /api/overview handler below — not here, since the retire-bot snapshot
+// use below wants the raw last run regardless of whether it cleared the floor.
 
 export function createRouter(
   logger: Logger,
@@ -493,10 +471,10 @@ export function createRouter(
   router.post("/api/bots/:id/retire", async (req, res) => {
     if (!laneManager) { res.status(503).json({ error: "Bot manager not initialised" }); return; }
     try {
-      // Build WF snapshot from the in-memory cache — pass only if strategy matches
+      // Build WF snapshot from the cache — pass only if strategy matches
       const bots     = laneManager.getBotStates();
       const bot      = bots.find((b) => b.id === req.params.id);
-      const wf       = lastWalkForward;
+      const wf       = logger.getWfCache();
       const wfSnap: WfSnapshot | undefined = (wf && bot && wf.strategyId === bot.strategyId)
         ? { strategyId: wf.strategyId, coin: wf.coin, meanOosSharpe: wf.meanOosSharpe,
             meanOosReturnPct: wf.meanOosReturnPct, pctBeatBH: wf.pctBeatBH, runAt: wf.runAt }
@@ -1115,6 +1093,13 @@ export function createRouter(
     // Signal health from market store
     const signalHealth = marketStore?.getSignalHealth("HYPE") ?? { latestSnapshotAgeMs: null, warmSignalCount: 0 };
 
+    // "Best Strategy" tile floor: a walk-forward run with non-positive OOS Sharpe
+    // did not clear any bar, so it must not be named "best" — the tile should say
+    // so plainly instead. wfCache still exists (and attemptedAt is set) so the
+    // view can distinguish "ran but unprofitable" from "never run at all".
+    const wfCache      = logger.getWfCache();
+    const bestStrategy = wfCache && wfCache.meanOosSharpe > 0 ? wfCache : null;
+
     res.json({
       hype: { price: hypePrice, hlRate: hypeHlRate, dydxRate: hypeDydxRate, spread: hypeSpread, xDefault },
       bots: {
@@ -1124,7 +1109,8 @@ export function createRouter(
                               ? Date.now() - shadowBot.lastSignalCapturedAt : null,
       },
       portfolio: { sessionPnl, allTimePnl },
-      bestStrategy: lastWalkForward,
+      bestStrategy,
+      wfAttemptedAt: wfCache?.runAt ?? null,
       signalHealth,
     });
   });
@@ -1493,12 +1479,12 @@ export function createRouter(
           rangeDays:  allCandles.length > 1 ? Math.round((allCandles[allCandles.length - 1].timestamp - allCandles[0].timestamp) / 86_400_000) : 0,
         },
       });
-      // Cache for the overview tile — persisted to disk, survives restarts
-      lastWalkForward = {
+      // Cache for the overview tile — persisted in bot.db, survives restarts
+      const wfCacheEntry: WfCache = {
         strategyId, strategyName: entry.displayName, coin: coin.toUpperCase(),
         meanOosSharpe, meanOosReturnPct, pctBeatBH, runAt: Date.now(),
       };
-      saveWfCache(lastWalkForward);
+      logger.saveWfCache(wfCacheEntry);
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       console.error("[backtest/walkforward]", error.message);
