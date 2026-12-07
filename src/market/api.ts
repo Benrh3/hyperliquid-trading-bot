@@ -10,6 +10,8 @@
 import { Router } from "express";
 import { InfoClient, HttpTransport } from "@nktkas/hyperliquid";
 import { loadManifest } from "./manifest.js";
+import { getUninstrumentedKeys } from "./registry.js";
+import { loadCexWalletsConfig } from "./onchain/wallets.js";
 import {
   buildScorecard,
   computeBias,
@@ -115,6 +117,8 @@ export function createMarketRouter(store: MarketStore): Router {
     const subtab  = typeof req.query.subtab === "string" ? req.query.subtab : null;
     const manifest = loadManifest();
     const [latest] = store.getRecentSnapshots(symbol, 1);
+    const hasCexWallets = loadCexWalletsConfig().wallets.length > 0;
+    const uninstrumented = getUninstrumentedKeys(hasCexWallets);
 
     const signals = manifest.metrics
       .filter((m) => subtab ? m.subtab === subtab : m.signalForScoring)
@@ -134,6 +138,8 @@ export function createMarketRouter(store: MarketStore): Router {
           staleAfterMs: m.staleAfterMs,
           /** Fraction of the metric's window covered by warm tracker data (0-1), or null if not tracked. Lets the UI gray out a confident-looking but cold value. */
           filled:       typeof meta?.filled === "number" ? meta.filled : null,
+          /** false = this metric can never produce real data right now (no compute, a hardcoded stub, or an unconfigured dependency) — distinct from a live "no data yet" null. */
+          instrumented: !uninstrumented.has(m.key),
         };
       });
 
@@ -261,7 +267,15 @@ export function createMarketRouter(store: MarketStore): Router {
       return row;
     });
 
-    res.json({ symbol, range: rangeKey, fields, rows });
+    // Which requested fields can never populate right now, regardless of how
+    // much history accumulates — distinct from "no rows yet" (see
+    // market/registry.ts getUninstrumentedKeys). Lets a chart tell "warming"
+    // apart from "nothing will ever show here".
+    const hasCexWallets = loadCexWalletsConfig().wallets.length > 0;
+    const uninstrumentedSet = getUninstrumentedKeys(hasCexWallets);
+    const uninstrumented = fields.filter((f) => uninstrumentedSet.has(f));
+
+    res.json({ symbol, range: rangeKey, fields, rows, uninstrumented });
   });
 
   // ── GET /api/market/manifest ──────────────────────────────────────────────

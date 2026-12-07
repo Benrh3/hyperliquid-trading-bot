@@ -395,6 +395,14 @@
     }
     .sc-value.val-pos { color: var(--up); }
     .sc-value.val-neg { color: var(--down); }
+    /* "Not yet instrumented" — distinct from both a live zero and a plain
+       "—" (no data yet from a working pipeline): see market/registry.ts
+       getUninstrumentedKeys. Never decorative — only ever means "nothing
+       will show here regardless of market conditions". */
+    .sc-value.sc-value-unbuilt {
+      font-size: var(--t-body); font-weight: 400; font-style: italic;
+      color: var(--muted); letter-spacing: 0;
+    }
     .sc-subline { font-size: var(--t-body); color: var(--muted); margin-bottom: var(--sp-2); }
     .sc-dir { font-size: var(--t-label); font-weight: 600; letter-spacing: .02em; line-height: 1; margin-bottom: var(--sp-2); }
     .sc-dir-pos     { color: var(--up); }

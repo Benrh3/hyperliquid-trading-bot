@@ -256,6 +256,52 @@ export function getImplementedMetrics(): MetricDefinition[] {
   return buildRegistry().filter((m) => m.compute !== undefined);
 }
 
+// ── "Not yet instrumented" detection ────────────────────────────────────────
+// Three states a Market tile can be in, and they must never be visually
+// confused with each other (see src/dashboard/views/market.ejs makeCard):
+//   1. Not yet instrumented — this metric can never produce real data in the
+//      current deployment, for a structural reason (no compute() at all, a
+//      hardcoded-null stub, or a dependency that isn't configured).
+//   2. No data yet — implemented and could report data, but the poller
+//      hasn't produced a value (yet, or this cycle).
+//   3. A live value, including a live zero.
+// (2) and (3) are distinguished by the value itself; this section answers (1).
+
+/**
+ * Implemented (has a compute()) but returns null forever until
+ * config/cex-wallets.json lists at least one wallet — functionally
+ * identical to "not yet instrumented" until someone configures it.
+ */
+const CEX_WALLET_DEPENDENT_KEYS = new Set(["cex_inflow_hype", "cex_net_flow_hype", "cex_balance_delta"]);
+
+/**
+ * Implemented (has a compute()) but the value is a literal hardcoded `null`
+ * placeholder pending a native indexer that doesn't exist yet (see
+ * derived.ts) — unlike the CEX-wallet keys above, no config change can ever
+ * light this one up, only code.
+ */
+const HARDCODED_NULL_STUB_KEYS = new Set(["unstake_q_delta"]);
+
+/**
+ * Keys that can never produce real data in the current deployment right
+ * now. `hasCexWallets` should reflect whether config/cex-wallets.json
+ * currently lists at least one wallet, so this stays correct the moment
+ * someone configures it, with no code change needed.
+ */
+export function getUninstrumentedKeys(hasCexWallets: boolean): Set<string> {
+  const implementedKeys = new Set(getImplementedMetrics().map((m) => m.key));
+  const manifest = loadManifest();
+  const uninstrumented = new Set<string>();
+  for (const m of manifest.metrics) {
+    if (!implementedKeys.has(m.key) || HARDCODED_NULL_STUB_KEYS.has(m.key)) {
+      uninstrumented.add(m.key);
+      continue;
+    }
+    if (CEX_WALLET_DEPENDENT_KEYS.has(m.key) && !hasCexWallets) uninstrumented.add(m.key);
+  }
+  return uninstrumented;
+}
+
 /** Whether a metric applies to the given symbol per its `appliesTo` field. */
 export function metricAppliesTo(metric: ManifestMetric, symbol: string): boolean {
   if (metric.appliesTo === "all") return true;

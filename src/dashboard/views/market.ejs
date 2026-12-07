@@ -1567,16 +1567,18 @@
     prevVals[key] = newVal;
   }
 
-  function makeCard(tile, value) {
-    var val     = (value !== null && value !== undefined) ? tile.fmt(value) : '—';
-    var dirInfo = (tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
-    var valCls  = dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '';
+  function makeCard(tile, value, instrumented) {
+    var unbuilt = instrumented === false;
+    var val     = unbuilt ? 'not built' : (value !== null && value !== undefined) ? tile.fmt(value) : '—';
+    var dirInfo = (!unbuilt && tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
+    var valCls  = unbuilt ? ' sc-value-unbuilt' : (dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '');
     var dirCls  = dirInfo ? (dirInfo.cls ? ' sc-dir-' + dirInfo.cls.replace('val-', '') : ' sc-dir-neutral') : '';
     var srcCls  = SRC_CLS[tile.source] || '';
-    var ib = tile.read
-      ? '<button class="sc-info-btn" data-tip="' + esc(tile.read) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
+    var tip = unbuilt ? 'Not yet instrumented in this deployment' : tile.read;
+    var ib = tip
+      ? '<button class="sc-info-btn" data-tip="' + esc(tip) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
       : '';
-    var rd = tile.read ? '<div class="sc-read" style="display:none">' + esc(tile.read) + '</div>' : '';
+    var rd = tip ? '<div class="sc-read" style="display:none">' + esc(tip) + '</div>' : '';
     var subLabel = dirInfo ? '<div class="sc-dir' + dirCls + '">' + esc(dirInfo.text) + '</div>' : '';
     return '<div class="signal-card" data-key="' + esc(tile.key) + '">'
       + '<div class="sc-header">'
@@ -1791,10 +1793,10 @@
   }
 
   function renderTiles(signals, capturedAt) {
-    var vm = {};
-    signals.forEach(function (s) { vm[s.key] = s.currentValue; });
+    var vm = {}, im = {};
+    signals.forEach(function (s) { vm[s.key] = s.currentValue; im[s.key] = s.instrumented; });
     var html = TILES.map(function (tile) {
-      return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null);
+      return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null, im[tile.key]);
     }).join('');
     document.getElementById('tiles-grid').innerHTML = html;
     // Flash tiles whose value changed since last render
@@ -2053,16 +2055,18 @@
   ];
 
   // ── Card builder ─────────────────────────────────────────────────────────
-  function makeCard(tile, value) {
-    var val     = (value !== null && value !== undefined) ? tile.fmt(value) : '—';
-    var dirInfo = (tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
-    var valCls  = dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '';
+  function makeCard(tile, value, instrumented) {
+    var unbuilt = instrumented === false;
+    var val     = unbuilt ? 'not built' : (value !== null && value !== undefined) ? tile.fmt(value) : '—';
+    var dirInfo = (!unbuilt && tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
+    var valCls  = unbuilt ? ' sc-value-unbuilt' : (dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '');
     var dirCls  = dirInfo ? (dirInfo.cls ? ' sc-dir-' + dirInfo.cls.replace('val-', '') : ' sc-dir-neutral') : '';
     var srcCls  = SRC_CLS[tile.source] || '';
-    var ib = tile.read
-      ? '<button class="sc-info-btn" data-tip="' + esc(tile.read) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
+    var tip = unbuilt ? 'Not yet instrumented in this deployment' : tile.read;
+    var ib = tip
+      ? '<button class="sc-info-btn" data-tip="' + esc(tip) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
       : '';
-    var rd = tile.read ? '<div class="sc-read" style="display:none">' + esc(tile.read) + '</div>' : '';
+    var rd = tip ? '<div class="sc-read" style="display:none">' + esc(tip) + '</div>' : '';
     var subLabel = dirInfo ? '<div class="sc-dir' + dirCls + '">' + esc(dirInfo.text) + '</div>' : '';
     return '<div class="signal-card" data-key="' + esc(tile.key) + '">'
       + '<div class="sc-header">'
@@ -2084,10 +2088,10 @@
     fetch('/api/market/signals?subtab=leverage')
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (d) {
-        var vm = {};
-        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; });
+        var vm = {}, im = {};
+        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; im[s.key] = s.instrumented; });
         var html = LEV_TILES.map(function (tile) {
-          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null);
+          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null, im[tile.key]);
         }).join('');
         document.getElementById('lev-cards-grid').innerHTML = html;
         if (window.MKT && window.MKT.applyBeginner) window.MKT.applyBeginner();
@@ -2409,16 +2413,18 @@
   ];
 
   // ── Card builder ──────────────────────────────────────────────────────────
-  function makeCard(tile, value) {
-    var val     = (value !== null && value !== undefined) ? tile.fmt(value) : '—';
-    var dirInfo = (tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
-    var valCls  = dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '';
+  function makeCard(tile, value, instrumented) {
+    var unbuilt = instrumented === false;
+    var val     = unbuilt ? 'not built' : (value !== null && value !== undefined) ? tile.fmt(value) : '—';
+    var dirInfo = (!unbuilt && tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
+    var valCls  = unbuilt ? ' sc-value-unbuilt' : (dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '');
     var dirCls  = dirInfo ? (dirInfo.cls ? ' sc-dir-' + dirInfo.cls.replace('val-', '') : ' sc-dir-neutral') : '';
     var srcCls  = SRC_CLS[tile.source] || '';
-    var ib = tile.read
-      ? '<button class="sc-info-btn" data-tip="' + esc(tile.read) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
+    var tip = unbuilt ? 'Not yet instrumented in this deployment' : tile.read;
+    var ib = tip
+      ? '<button class="sc-info-btn" data-tip="' + esc(tip) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
       : '';
-    var rd = tile.read ? '<div class="sc-read" style="display:none">' + esc(tile.read) + '</div>' : '';
+    var rd = tip ? '<div class="sc-read" style="display:none">' + esc(tip) + '</div>' : '';
     var subLabel = dirInfo ? '<div class="sc-dir' + dirCls + '">' + esc(dirInfo.text) + '</div>' : '';
     return '<div class="signal-card" data-key="' + esc(tile.key) + '">'
       + '<div class="sc-header">'
@@ -2440,10 +2446,10 @@
     fetch('/api/market/signals?subtab=orderflow')
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (d) {
-        var vm = {};
-        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; });
+        var vm = {}, im = {};
+        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; im[s.key] = s.instrumented; });
         var html = OF_TILES.map(function (tile) {
-          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null);
+          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null, im[tile.key]);
         }).join('');
         document.getElementById('of-cards-grid').innerHTML = html;
         if (window.MKT && window.MKT.applyBeginner) window.MKT.applyBeginner();
@@ -2688,16 +2694,18 @@
   ];
 
   // ── Card builder ──────────────────────────────────────────────────────────
-  function makeCard(tile, value) {
-    var val     = (value !== null && value !== undefined) ? tile.fmt(value) : '—';
-    var dirInfo = (tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
-    var valCls  = dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '';
+  function makeCard(tile, value, instrumented) {
+    var unbuilt = instrumented === false;
+    var val     = unbuilt ? 'not built' : (value !== null && value !== undefined) ? tile.fmt(value) : '—';
+    var dirInfo = (!unbuilt && tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
+    var valCls  = unbuilt ? ' sc-value-unbuilt' : (dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '');
     var dirCls  = dirInfo ? (dirInfo.cls ? ' sc-dir-' + dirInfo.cls.replace('val-', '') : ' sc-dir-neutral') : '';
     var srcCls  = SRC_CLS[tile.source] || '';
-    var ib = tile.read
-      ? '<button class="sc-info-btn" data-tip="' + esc(tile.read) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
+    var tip = unbuilt ? 'Not yet instrumented in this deployment' : tile.read;
+    var ib = tip
+      ? '<button class="sc-info-btn" data-tip="' + esc(tip) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
       : '';
-    var rd = tile.read ? '<div class="sc-read" style="display:none">' + esc(tile.read) + '</div>' : '';
+    var rd = tip ? '<div class="sc-read" style="display:none">' + esc(tip) + '</div>' : '';
     var subLabel = dirInfo ? '<div class="sc-dir' + dirCls + '">' + esc(dirInfo.text) + '</div>' : '';
     return '<div class="signal-card" data-key="' + esc(tile.key) + '">'
       + '<div class="sc-header">'
@@ -2719,10 +2727,10 @@
     fetch('/api/market/signals?subtab=microstructure')
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (d) {
-        var vm = {};
-        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; });
+        var vm = {}, im = {};
+        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; im[s.key] = s.instrumented; });
         var html = MS_TILES.map(function (tile) {
-          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null);
+          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null, im[tile.key]);
         }).join('');
         document.getElementById('ms-cards-grid').innerHTML = html;
         if (window.MKT && window.MKT.applyBeginner) window.MKT.applyBeginner();
@@ -2990,16 +2998,18 @@
   ];
 
   // ── Card builder ──────────────────────────────────────────────────────────
-  function makeCard(tile, value) {
-    var val     = (value !== null && value !== undefined) ? tile.fmt(value) : '—';
-    var dirInfo = (tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
-    var valCls  = dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '';
+  function makeCard(tile, value, instrumented) {
+    var unbuilt = instrumented === false;
+    var val     = unbuilt ? 'not built' : (value !== null && value !== undefined) ? tile.fmt(value) : '—';
+    var dirInfo = (!unbuilt && tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
+    var valCls  = unbuilt ? ' sc-value-unbuilt' : (dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '');
     var dirCls  = dirInfo ? (dirInfo.cls ? ' sc-dir-' + dirInfo.cls.replace('val-', '') : ' sc-dir-neutral') : '';
     var srcCls  = SRC_CLS[tile.source] || '';
-    var ib = tile.read
-      ? '<button class="sc-info-btn" data-tip="' + esc(tile.read) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
+    var tip = unbuilt ? 'Not yet instrumented in this deployment' : tile.read;
+    var ib = tip
+      ? '<button class="sc-info-btn" data-tip="' + esc(tip) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
       : '';
-    var rd = tile.read ? '<div class="sc-read" style="display:none">' + esc(tile.read) + '</div>' : '';
+    var rd = tip ? '<div class="sc-read" style="display:none">' + esc(tip) + '</div>' : '';
     var subLabel = dirInfo ? '<div class="sc-dir' + dirCls + '">' + esc(dirInfo.text) + '</div>' : '';
     return '<div class="signal-card" data-key="' + esc(tile.key) + '">'
       + '<div class="sc-header">'
@@ -3021,10 +3031,10 @@
     fetch('/api/market/signals?subtab=onchain')
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (d) {
-        var vm = {};
-        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; });
+        var vm = {}, im = {};
+        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; im[s.key] = s.instrumented; });
         var html = OC_TILES.map(function (tile) {
-          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null);
+          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null, im[tile.key]);
         }).join('');
         document.getElementById('oc-cards-grid').innerHTML = html;
         if (window.MKT && window.MKT.applyBeginner) window.MKT.applyBeginner();
@@ -3132,6 +3142,10 @@
     fetch('/api/market/history?fields=cex_net_flow_hype&range=' + or2.v)
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (d) {
+        if (d.uninstrumented && d.uninstrumented.indexOf('cex_net_flow_hype') !== -1) {
+          if (meta) meta.textContent = 'not built — needs config/cex-wallets.json';
+          return;
+        }
         if (!d.rows || !d.rows.length) { if (meta) meta.textContent = 'warming'; return; }
         var data = [];
         d.rows.forEach(function (row) {
@@ -3271,16 +3285,18 @@
   ];
 
   // ── Card builder ──────────────────────────────────────────────────────────
-  function makeCard(tile, value) {
-    var val     = (value !== null && value !== undefined) ? tile.fmt(value) : '—';
-    var dirInfo = (tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
-    var valCls  = dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '';
+  function makeCard(tile, value, instrumented) {
+    var unbuilt = instrumented === false;
+    var val     = unbuilt ? 'not built' : (value !== null && value !== undefined) ? tile.fmt(value) : '—';
+    var dirInfo = (!unbuilt && tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
+    var valCls  = unbuilt ? ' sc-value-unbuilt' : (dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '');
     var dirCls  = dirInfo ? (dirInfo.cls ? ' sc-dir-' + dirInfo.cls.replace('val-', '') : ' sc-dir-neutral') : '';
     var srcCls  = SRC_CLS[tile.source] || '';
-    var ib = tile.read
-      ? '<button class="sc-info-btn" data-tip="' + esc(tile.read) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
+    var tip = unbuilt ? 'Not yet instrumented in this deployment' : tile.read;
+    var ib = tip
+      ? '<button class="sc-info-btn" data-tip="' + esc(tip) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
       : '';
-    var rd = tile.read ? '<div class="sc-read" style="display:none">' + esc(tile.read) + '</div>' : '';
+    var rd = tip ? '<div class="sc-read" style="display:none">' + esc(tip) + '</div>' : '';
     var subLabel = dirInfo ? '<div class="sc-dir' + dirCls + '">' + esc(dirInfo.text) + '</div>' : '';
     return '<div class="signal-card" data-key="' + esc(tile.key) + '">'
       + '<div class="sc-header">'
@@ -3302,10 +3318,10 @@
     fetch('/api/market/signals?subtab=supply')
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (d) {
-        var vm = {};
-        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; });
+        var vm = {}, im = {};
+        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; im[s.key] = s.instrumented; });
         var html = SU_TILES.map(function (tile) {
-          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null);
+          return makeCard(tile, vm[tile.key] !== undefined ? vm[tile.key] : null, im[tile.key]);
         }).join('');
         document.getElementById('su-cards-grid').innerHTML = html;
         if (window.MKT && window.MKT.applyBeginner) window.MKT.applyBeginner();
@@ -3565,17 +3581,19 @@
   // confident-looking value — a cold tracker's real "0" is indistinguishable
   // from "nothing happened" otherwise (see cex_liq_* restart-reset bug).
   var MIN_CARD_FILLED = 0.8;
-  function makeCard(tile, value, filled) {
-    var isWarming = typeof filled === 'number' && filled < MIN_CARD_FILLED;
-    var val     = (!isWarming && value !== null && value !== undefined) ? tile.fmt(value) : '—';
-    var dirInfo = (!isWarming && tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
-    var valCls  = dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '';
+  function makeCard(tile, value, filled, instrumented) {
+    var unbuilt = instrumented === false;
+    var isWarming = !unbuilt && typeof filled === 'number' && filled < MIN_CARD_FILLED;
+    var val     = unbuilt ? 'not built' : (!isWarming && value !== null && value !== undefined) ? tile.fmt(value) : '—';
+    var dirInfo = (!unbuilt && !isWarming && tile.dir && value !== null && value !== undefined) ? tile.dir(value) : null;
+    var valCls  = unbuilt ? ' sc-value-unbuilt' : (dirInfo && dirInfo.cls ? ' ' + dirInfo.cls : '');
     var dirCls  = dirInfo ? (dirInfo.cls ? ' sc-dir-' + dirInfo.cls.replace('val-', '') : ' sc-dir-neutral') : '';
     var srcCls  = SRC_CLS[tile.source] || '';
-    var ib = tile.read
-      ? '<button class="sc-info-btn" data-tip="' + esc(tile.read) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
+    var tip = unbuilt ? 'Not yet instrumented in this deployment' : tile.read;
+    var ib = tip
+      ? '<button class="sc-info-btn" data-tip="' + esc(tip) + '" aria-label="About ' + esc(tile.label) + '">&#9432;</button>'
       : '';
-    var rd = tile.read ? '<div class="sc-read" style="display:none">' + esc(tile.read) + '</div>' : '';
+    var rd = tip ? '<div class="sc-read" style="display:none">' + esc(tip) + '</div>' : '';
     var subLabel = isWarming ? '<div class="sc-dir sc-dir-neutral">warming</div>'
       : (dirInfo ? '<div class="sc-dir' + dirCls + '">' + esc(dirInfo.text) + '</div>' : '');
     return '<div class="signal-card' + (isWarming ? ' warming' : '') + '" data-key="' + esc(tile.key) + '">'
@@ -3600,12 +3618,13 @@
       .then(function (d) {
         var vm = {};
         var filledMap = {};
-        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; filledMap[s.key] = s.filled; });
+        var im = {};
+        (d.signals || []).forEach(function (s) { vm[s.key] = s.currentValue; filledMap[s.key] = s.filled; im[s.key] = s.instrumented; });
         var hlHtml = HL_TILES.map(function (t) {
-          return makeCard(t, vm[t.key] !== undefined ? vm[t.key] : null, filledMap[t.key]);
+          return makeCard(t, vm[t.key] !== undefined ? vm[t.key] : null, filledMap[t.key], im[t.key]);
         }).join('');
         var cexHtml = CEX_TILES.map(function (t) {
-          return makeCard(t, vm[t.key] !== undefined ? vm[t.key] : null, filledMap[t.key]);
+          return makeCard(t, vm[t.key] !== undefined ? vm[t.key] : null, filledMap[t.key], im[t.key]);
         }).join('');
         document.getElementById('lq-hl-cards-grid').innerHTML = hlHtml;
         document.getElementById('lq-cex-cards-grid').innerHTML = cexHtml;
@@ -3684,6 +3703,10 @@
     fetch('/api/market/history?fields=hl_liq_long_24h,hl_liq_short_24h&range=' + lr1.v)
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (d) {
+        if (d.uninstrumented && d.uninstrumented.length) {
+          if (meta) meta.textContent = 'not built — needs the native HL liquidation indexer';
+          return;
+        }
         if (!d.rows || !d.rows.length) { if (meta) meta.textContent = 'warming'; return; }
         var lData = [], sData = [];
         d.rows.forEach(function (row) {

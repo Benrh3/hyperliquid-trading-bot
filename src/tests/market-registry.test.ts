@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { buildRegistry, getImplementedMetrics, metricAppliesTo, safeNum, type MarketPollContext } from "../market/registry.js";
+import { buildRegistry, getImplementedMetrics, getUninstrumentedKeys, metricAppliesTo, safeNum, type MarketPollContext } from "../market/registry.js";
 import { loadManifest } from "../market/manifest.js";
 
 const HL_MARKET_LEVEL_KEYS = [
@@ -426,5 +426,28 @@ describe("metricAppliesTo", () => {
     expect(m.appliesTo).toBe("hype-only");
     expect(metricAppliesTo(m, "HYPE")).toBe(true);
     expect(metricAppliesTo(m, "ETH")).toBe(false);
+  });
+});
+
+describe("getUninstrumentedKeys", () => {
+  it("flags metrics with no compute() at all (e.g. the TWAP family, HL liquidation pool)", () => {
+    const uninstrumented = getUninstrumentedKeys(true);
+    expect(uninstrumented.has("twap_spot_sell_hype")).toBe(true);
+    expect(uninstrumented.has("hl_liq_long_1h")).toBe(true);
+  });
+
+  it("flags the hardcoded-null stub (unstake_q_delta) regardless of config", () => {
+    expect(getUninstrumentedKeys(true).has("unstake_q_delta")).toBe(true);
+    expect(getUninstrumentedKeys(false).has("unstake_q_delta")).toBe(true);
+  });
+
+  it("flags CEX-wallet-dependent metrics only when no wallets are configured", () => {
+    expect(getUninstrumentedKeys(false).has("cex_net_flow_hype")).toBe(true);
+    expect(getUninstrumentedKeys(true).has("cex_net_flow_hype")).toBe(false);
+  });
+
+  it("does not flag a normally-implemented metric with no special dependency", () => {
+    expect(getUninstrumentedKeys(false).has("funding_rate")).toBe(false);
+    expect(getUninstrumentedKeys(true).has("funding_rate")).toBe(false);
   });
 });
