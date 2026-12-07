@@ -274,6 +274,15 @@
     if (d < 86400000) return Math.floor(d/3600000) + 'h ago';
     return Math.floor(d/86400000) + 'd ago';
   }
+  // Annualising a lifetime under 24h divides by a near-zero denominator and
+  // produces meaningless astronomical figures. Rows archived before the
+  // write-time guard existed can still carry such values in the DB — this
+  // suppresses them for display without touching the stored row.
+  var MIN_ANN_LIFETIME_HOURS = 24;
+  function annRtn(b) {
+    if (b.lifetime_hours == null || b.lifetime_hours < MIN_ANN_LIFETIME_HOURS) return null;
+    return b.annualized_return_pct;
+  }
   function fmtHours(h) {
     if (h == null) return '—';
     if (h < 1)   return Math.round(h * 60) + 'm';
@@ -364,7 +373,7 @@
     var rows = '';
 
     // Annualized return %
-    var rReal = b.annualized_return_pct;
+    var rReal = annRtn(b);
     var rWf   = b.wf_mean_oos_return_pct;
     var rDelta = (rReal != null && rWf != null) ? rReal - rWf : null;
     rows += '<div class="bh-cmp-row">'
@@ -437,7 +446,7 @@
       + (b.win_rate != null ? '<div class="bh-stat-row"><span class="bh-stat-lbl">Win rate</span><span class="bh-stat-val">' + (b.win_rate * 100).toFixed(1) + '%</span></div>' : '')
       + (b.max_drawdown_pct != null ? '<div class="bh-stat-row"><span class="bh-stat-lbl">Max drawdown</span><span class="bh-stat-val text-down">' + b.max_drawdown_pct.toFixed(1) + '%</span></div>' : '')
       + '<div class="bh-stat-row"><span class="bh-stat-lbl">Realized Sharpe</span><span class="bh-stat-val">' + fmtSharpe(b.realized_sharpe) + '</span></div>'
-      + '<div class="bh-stat-row"><span class="bh-stat-lbl">Ann. return %</span><span class="bh-stat-val">' + fmtPct(b.annualized_return_pct, 1) + '</span></div>'
+      + '<div class="bh-stat-row"><span class="bh-stat-lbl">Ann. return %</span><span class="bh-stat-val">' + fmtPct(annRtn(b), 1) + '</span></div>'
       + (isCv ? '<div class="bh-stat-row" style="grid-column:1/-1"><span class="bh-stat-lbl" style="font-style:italic;font-size:11px">CV metrics: win rate, drawdown, Sharpe derived from trade log — not available for funding-accumulation bots</span></div>' : '')
       + '</div>';
 
@@ -534,7 +543,7 @@
         + '<td>' + esc(b.coin) + '</td>'
         + '<td>' + fmtHours(b.lifetime_hours) + '</td>'
         + '<td class="num">' + fmtPnl(b.realised_pnl) + '</td>'
-        + '<td class="num">' + fmtPct(b.annualized_return_pct, 1) + '</td>'
+        + '<td class="num">' + fmtPct(annRtn(b), 1) + '</td>'
         + '<td class="num">' + fmtSharpe(b.realized_sharpe) + '</td>'
         + '<td class="num">' + (b.win_rate != null ? (b.win_rate * 100).toFixed(0) + '%' : '<span class="text-muted">—</span>') + '</td>'
         + '<td class="num">' + (b.max_drawdown_pct != null ? '<span class="text-down">' + b.max_drawdown_pct.toFixed(1) + '%</span>' : '<span class="text-muted">—</span>') + '</td>'
