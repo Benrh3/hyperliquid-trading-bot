@@ -53,6 +53,20 @@ Dark-first, defined globally in `_head.ejs`. The per-pillar accent is the only t
 - **`data/` is irreplaceable:** `bot.db` plus the accumulating Market snapshot history. Never delete it during cleanup.
 - **Backups:** `scripts/backup-db.sh` runs nightly via cron (03:00 UTC). Two paths: (1) local binary `.backup` → `~/backups/bot-db/` with 7-daily + 4-weekly retention for fast restore; (2) SQL `.dump` gzip-compressed → `~/howbrook-quant-backups/bot-db.sql.gz` → git push to private `Benrh3/howbrook-quant-backups` repo (branch `master`). Install: `bash scripts/install-backup-cron.sh`. Restore from local: `pm2 stop all && cp ~/backups/bot-db/daily/bot-db-YYYY-MM-DD.db data/bot.db && pm2 start all`. Restore from GitHub: `cd ~/howbrook-quant-backups && git pull && zcat bot-db.sql.gz | sqlite3 ~/hyperliquid-trading-bot/data/bot.db`.
 
+## Recurring defect class: figures that can disagree
+
+Five bugs in one week shared the same shape: two code paths each compute a number a reader would naturally compare against the other, with nothing forcing them to agree. Each was invisible until someone happened to look at both figures at once.
+
+- `hit_rate` computed from the raw sign of a signal instead of its deviation from a baseline, which collapsed it to the base rate of positive returns for any always-positive signal
+- funding P&L accrued from the predicted rate while `settled_funding` sat unread, with the two disagreeing in sign 8.9% of hours
+- Market Summary's bullish/bearish driver chips used each signal's declared direction from the Glossary while the Signals scorecard measured the actual direction, so the two pages contradicted each other
+- `cellStatus()` duplicated as client-side JS in `market.ejs` with no shared module, so the two pages could diverge
+- the Trades page's NET P&L header summed the whole filtered table while the CUMULATIVE column summed only the loaded page of 200 rows
+
+**The rule:** when two figures that a reader would naturally compare appear on the same screen or in the same export, either compute one from the other, or add a test that asserts they match. If they're scoped differently on purpose, say so in the label *and* pin the relationship with a test — never leave the disagreement for someone to rediscover.
+
+Guards now in place from these five: the Trades header/cumulative regression test (`src/tests/trade-stats-cumulative.test.ts`), the byte-identical-`hit_rate` regression test (`src/tests/market-scoring.test.ts`, describe block "hitRate/baseRate — no two unrelated signals share a hit_rate sequence"), and the shared `signalStatus` module (`src/market/signalStatus.ts`) now used by both the Signals scorecard and the Market Summary driver chips.
+
 ## Port map
 
 This server is shared. Do **not** use a port that belongs to another service.
