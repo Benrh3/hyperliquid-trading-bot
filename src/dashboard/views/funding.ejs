@@ -289,11 +289,11 @@
         <span id="c-dy" class="calc-val">—</span>
       </div>
       <div class="calc-stat">
-        <span class="calc-stat-lbl">Annual (net fee)</span>
+        <span class="calc-stat-lbl">Annual (24h avg, net fee)</span>
         <span id="c-yr" class="calc-val">—</span>
       </div>
     </div>
-    <p class="calc-footer">After 0.18% round-trip fee · Based on current funding rate</p>
+    <p class="calc-footer">After 0.18% round-trip fee · Hourly/Daily use the current rate; Annual uses the trailing 24h average</p>
   </div>
 
   <!-- ── Table header row ── -->
@@ -312,7 +312,7 @@
             <span class="th-inner">Current Rate <span class="sort-ind"></span></span><em class="info-i" data-tip="Funding charged this hour. Positive = longs pay shorts; negative = shorts pay longs.">i</em>
           </th>
           <th class="sort-th" data-col="annualizedRate">
-            <span class="th-inner">Annualized <span class="sort-ind"></span></span><em class="info-i" data-tip="Current hourly rate compounded for a year — a quick yield gauge.">i</em>
+            <span class="th-inner">Annualized (24h avg) <span class="sort-ind"></span></span><em class="info-i" data-tip="Trailing 24h average hourly rate × 8760 — a quick yield gauge. Uses a trailing average rather than this hour's single print, since one hour's rate extrapolated for a year amplifies any single-hour noise 8760×.">i</em>
           </th>
           <th class="sort-th" data-col="predictedNextRate">
             <span class="th-inner">Predicted Next <span class="sort-ind"></span></span><em class="info-i" data-tip="Hyperliquid's estimate of the next hourly funding payment.">i</em>
@@ -412,8 +412,11 @@
   function attrCls(a) {
     return a === 'green' ? 'attr-green' : a === 'amber' ? 'attr-amber' : 'attr-red';
   }
+  // Labels match the "Attractiveness" column header — a rating of the carry
+  // opportunity, not a volatility-regime label ("Choppy" sounded like the
+  // latter and didn't match a header promising the former).
   function attrLbl(a) {
-    return a === 'green' ? 'Stable' : a === 'amber' ? 'Choppy' : 'Avoid';
+    return a === 'green' ? 'Favorable' : a === 'amber' ? 'Mixed' : 'Avoid';
   }
 
   // ── Calculator ────────────────────────────────────────────────────────────
@@ -425,7 +428,10 @@
     const fee    = notional * 0.0018;
     const hourly = notional * coin.currentRate;
     const daily  = hourly * 24;
-    const annual = daily * 365 - fee;
+    // Annual uses the trailing 24h average rate, not this hour's single
+    // print — extrapolating one hour's rate for a year amplifies that
+    // hour's noise 8760x (see the Annualized column's tooltip).
+    const annual = notional * coin.avgRate24h * 24 * 365 - fee;
     cHr.textContent = fmtUSD(hourly); cHr.className = 'calc-val ' + rClr(hourly);
     cDy.textContent = fmtUSD(daily);  cDy.className = 'calc-val ' + rClr(daily);
     cYr.textContent = fmtUSD(annual); cYr.className = 'calc-val ' + rClr(annual);

@@ -1276,7 +1276,7 @@
   <div id="tab-data" class="tab-panel" style="display:none">
 
     <div class="caveat">
-      <strong>&#9888; HYPE only</strong> · execution is testnet but market data is read from mainnet · hourly snapshots. Per-metric caveats (what's gameable, what's a separate pool, what undercounts) live in the Glossary.
+      <strong>&#9888; HYPE only</strong> · execution is testnet but market data is read from mainnet · <span id="data-cadence-note">snapshot cadence loading&hellip;</span>. Per-metric caveats (what's gameable, what's a separate pool, what undercounts) live in the Glossary.
     </div>
 
     <div class="lev-section-head">
@@ -1536,7 +1536,7 @@
       fmt: fmtSigned, dir: dirBearPos },
     { key: 'total_staked_hype',  label: 'TOTAL STAKED',   beginner: 'Coins locked (staked)',
       kind: 'level', source: 'hl-native',
-      read: 'rising = float reduction (bullish)',
+      read: 'rising = float reduction (bullish). Can exceed circulating supply — staking includes locked/team allocations, so this isn\'t a simple float ratio.',
       fmt: fmtCompact, dir: null },
   ];
 
@@ -4252,10 +4252,31 @@
         allRows = (d.rows || []).slice().reverse(); // newest first
         dataPage = 0;
         renderTable();
+        updateCadenceNote(d.rows || []);
       })
       .catch(function () {
         document.getElementById('data-tbody').innerHTML = '<tr><td colspan="' + (cols.length + 1) + '" style="color:var(--muted)">Error loading data.</td></tr>';
       });
+  }
+
+  // The real snapshot cadence depends on config/snapshot.json, which the
+  // dashboard process never reads (it belongs to the separate poller
+  // process) — so this is measured from the actual timestamps rather than
+  // claimed from a config value that could silently drift out of sync
+  // (this caveat used to hardcode "hourly", which stopped being true the
+  // day the shipped example config moved to a 60s default).
+  function updateCadenceNote(rows) {
+    var el = document.getElementById('data-cadence-note');
+    if (!el) return;
+    if (rows.length < 2) { el.textContent = 'snapshot cadence unknown (not enough history yet)'; return; }
+    var gaps = [];
+    for (var i = 1; i < rows.length; i++) gaps.push(rows[i].ts - rows[i - 1].ts);
+    gaps.sort(function (a, b) { return a - b; });
+    var medianMs = gaps[Math.floor(gaps.length / 2)];
+    var text = medianMs < 90000 ? Math.round(medianMs / 1000) + 's snapshots'
+      : medianMs < 5400000 ? Math.round(medianMs / 60000) + 'm snapshots'
+      : Math.round(medianMs / 3600000) + 'h snapshots';
+    el.textContent = '~' + text + ' (measured from recent history)';
   }
 
   function renderTable() {

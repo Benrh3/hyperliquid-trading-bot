@@ -173,12 +173,15 @@ async function buildFundingTop(): Promise<CachedFundingItem[]> {
       const currentRate = parseFloat(ctx.funding);
       const premium = parseFloat(ctx.premium);
       const predictedNextRate = Math.min(0.0005, Math.max(-0.0005, premium)) + 0.0001;
-      const annualizedRate = currentRate * 8760;
 
       const { rates } = await getCoinHistory(name).catch(() => ({ rates: [] as number[], times: [] as number[] }));
       const last24h = rates.slice(-24);
       const avgRate24h =
         last24h.length > 0 ? last24h.reduce((s, r) => s + r, 0) / last24h.length : currentRate;
+      // Annualising a single hourly print amplifies one hour's noise by
+      // 8760x. Use the trailing 24h average instead — still a snapshot, but
+      // one hour's outlier can no longer single-handedly produce the figure.
+      const annualizedRate = avgRate24h * 8760;
 
       return {
         coin: name,
