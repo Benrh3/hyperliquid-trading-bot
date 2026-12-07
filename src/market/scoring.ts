@@ -6,6 +6,7 @@
 
 import { loadManifest } from "./manifest.js";
 import type { MarketStore } from "./store.js";
+import { cellStatus, computeZCrit } from "./signalStatus.js";
 
 export const SCORING_HORIZONS_H = [4, 24, 72, 168] as const;
 export type HorizonH = (typeof SCORING_HORIZONS_H)[number];
@@ -238,6 +239,13 @@ export interface CategoryBias {
   score:    number;
 }
 
+export interface BiasDriver {
+  key:       string;
+  label:     string;
+  value:     number;
+  direction: "bull" | "bear";
+}
+
 export interface BiasResponse {
   horizon_h:      number;
   label:          "Bullish" | "Bearish" | "Neutral";
@@ -246,6 +254,17 @@ export interface BiasResponse {
   bearCount:      number;
   confidence:     "HIGH" | "LOW";
   categoryBiases: CategoryBias[];
+  /**
+   * Individual signals driving the bias, classified by MEASURED sign
+   * (sign(currentValue) × IC) rather than the manifest's declared dir — a
+   * signal whose declared direction disagrees with what's actually measured
+   * (e.g. cvd_perp_24h declared bullish but IC negative at this horizon)
+   * must not show up on the wrong side. Only signals whose cell is
+   * individually significant (same Bonferroni-corrected z-test as the
+   * Signals scorecard, direction-agnostic here) are included — an
+   * unproven signal is omitted rather than shown with a guessed sign.
+   */
+  drivers: BiasDriver[];
 }
 
 /** Minimum number of IC-scored signals required for HIGH confidence. */
@@ -271,6 +290,7 @@ export function computeBias(
 ): BiasResponse {
   const manifest = loadManifest();
   const signals  = manifest.metrics.filter((m) => m.signalForScoring);
+  const zCrit    = computeZCrit(cells);
 
   let rawSum     = 0;
   let totalWeight = 0;
@@ -282,6 +302,7 @@ export function computeBias(
   // Per-category accumulators
   const catRaw    = new Map<string, number>();
   const catWeight = new Map<string, number>();
+  const driverCandidates: Array<BiasDriver & { absIC: number }> = [];
 
   for (const sig of signals) {
     const cell = cells.find((c) => c.signal === sig.key && c.horizon_h === horizonH);
@@ -307,7 +328,30 @@ export function computeBias(
 
     if (vote > 0) bullCount++;
     else if (vote < 0) bearCount++;
+
+    // Driver chip eligibility: ignore the manifest's declared dir entirely —
+    // only an individually significant cell (direction-agnostic z-test, same
+    // Bonferroni correction as the scorecard) earns a spot, classified by
+    // the measured vote sign, never a guessed one.
+    if (vote !== 0 && cellStatus(cell, horizonH, 0, zCrit).status === "proven") {
+      driverCandidates.push({
+        key: sig.key, label: sig.label, value: currentVal,
+        direction: vote > 0 ? "bull" : "bear", absIC: Math.abs(cell.ic),
+      });
+    }
   }
+
+  // Strongest measured association first; cap each side at 6 (matches the
+  // previous client-side cap, now applied to a measured rather than a
+  // declared-direction list).
+  const MAX_DRIVERS_PER_SIDE = 6;
+  const drivers: BiasDriver[] = (["bull", "bear"] as const).flatMap((dir) =>
+    driverCandidates
+      .filter((d) => d.direction === dir)
+      .sort((a, b) => b.absIC - a.absIC)
+      .slice(0, MAX_DRIVERS_PER_SIDE)
+      .map(({ absIC: _absIC, ...d }) => d),
+  );
 
   const score     = totalWeight > 0 ? rawSum / totalWeight : 0;
   const meanAbsIC = scoredCount > 0 ? sumAbsIC / scoredCount : 0;
@@ -330,7 +374,7 @@ export function computeBias(
     });
   }
 
-  return { horizon_h: horizonH, label, score, bullCount, bearCount, confidence, categoryBiases };
+  return { horizon_h: horizonH, label, score, bullCount, bearCount, confidence, categoryBiases, drivers };
 }
 
 // ── CSV export helpers ────────────────────────────────────────────────────────

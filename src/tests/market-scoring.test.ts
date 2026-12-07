@@ -376,6 +376,44 @@ describe("computeBias", () => {
     const bias = computeBias(cells, currentValues, 4, "HYPE");
     expect(bias.confidence).toBe("HIGH");
   });
+
+  // Regression guard for the Summary page's bias driver chips disagreeing
+  // with the Signals scorecard: chips must be driven by the MEASURED sign
+  // (sign(currentValue) × IC), never by the manifest's declared `dir`.
+  describe("drivers — measured sign, not declared dir", () => {
+    it("classifies a declared-bullish signal as a bearish driver when measured IC disagrees", () => {
+      // cvd_perp_24h's manifest dir is "dirBullPos" (declared bullish), but a
+      // strong NEGATIVE IC at this horizon means the measured relationship is
+      // bearish — this is the exact real-world case the user reported.
+      const cells = [
+        { signal: "cvd_perp_24h", horizon_h: 24, n: 400, ic: -0.9, hit_rate: 0.2, base_rate: 0.5 },
+      ];
+      const bias = computeBias(cells, { cvd_perp_24h: 1000 }, 24, "HYPE");
+      const driver = bias.drivers.find((d) => d.key === "cvd_perp_24h");
+      expect(driver).toBeDefined();
+      expect(driver?.direction).toBe("bear");
+    });
+
+    it("omits a signal from drivers entirely when its cell isn't individually significant", () => {
+      // n=16 at horizon_h=4 → n_eff = 4, below MIN_N_EFF(10) — "insufficient",
+      // never "proven" — must not appear as a driver with any guessed sign.
+      const cells = [
+        { signal: "funding_rate", horizon_h: 4, n: 16, ic: 0.5, hit_rate: 0.6, base_rate: 0.5 },
+      ];
+      const bias = computeBias(cells, { funding_rate: 0.001 }, 4, "HYPE");
+      expect(bias.drivers).toHaveLength(0);
+    });
+
+    it("includes a driver only once it clears the significance bar, with the correct measured direction", () => {
+      const cells = [
+        { signal: "funding_rate", horizon_h: 4, n: 100, ic: 0.9, hit_rate: 0.6, base_rate: 0.5 },
+      ];
+      const bias = computeBias(cells, { funding_rate: 0.001 }, 4, "HYPE");
+      expect(bias.drivers).toHaveLength(1);
+      expect(bias.drivers[0]?.key).toBe("funding_rate");
+      expect(bias.drivers[0]?.direction).toBe("bull");
+    });
+  });
 });
 
 // ── CSV shapes ────────────────────────────────────────────────────────────────

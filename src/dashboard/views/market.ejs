@@ -1647,11 +1647,8 @@
   // ── Bias fetch + render ────────────────────────────────────────────────────
   async function fetchBias(h) {
     try {
-      var results = await Promise.all([
-        fetch('/api/market/bias?horizon=' + h).then(function (r) { return r.ok ? r.json() : Promise.reject(); }),
-        fetch('/api/market/signals').then(function (r) { return r.ok ? r.json() : Promise.reject(); }),
-      ]);
-      renderBias(results[0], results[1].signals || []);
+      var d = await fetch('/api/market/bias?horizon=' + h).then(function (r) { return r.ok ? r.json() : Promise.reject(); });
+      renderBias(d);
     } catch (_) {
       var el = document.getElementById('bias-label');
       if (el) { el.textContent = 'Error'; el.className = 'bias-label neutral'; }
@@ -1670,19 +1667,9 @@
     return fmtSigned(v);
   }
 
-  // Derive the read from a dir string + value (bear/bull/neutral)
-  function deriveDirRead(dirStr, val) {
-    if (!dirStr || val === null || val === undefined || !isFinite(val)) return null;
-    var isBear = /Bear/i.test(dirStr);
-    var isBull = /Bull/i.test(dirStr);
-    if (val > 0) return isBear ? 'bear' : isBull ? 'bull' : null;
-    if (val < 0) return isBear ? 'bull' : isBull ? 'bear' : null;
-    return null;
-  }
-
   var HZ_LABELS = { 4: '4h', 24: '1d', 72: '3d', 168: '7d' };
 
-  function renderBias(d, signals) {
+  function renderBias(d) {
     var lc = (d.label || '').toLowerCase();
 
     // Label
@@ -1725,32 +1712,27 @@
     noteEl.style.display = isHigh ? 'none' : '';
 
     // Driver panel (right column of bias hero) — specific signals, not categories
-    renderDriverPanel(signals || []);
+    renderDriverPanel(d.drivers || []);
     // Category cards
     renderCatCards(d.categoryBiases || []);
   }
 
-  function renderDriverPanel(signals) {
+  function renderDriverPanel(drivers) {
     var panel = document.getElementById('bias-drivers-panel');
     if (!panel) return;
 
-    // Build bull/bear lists from scored signals with a dir and non-null value
+    // `drivers` is server-computed (computeBias in market/scoring.ts) from the
+    // MEASURED sign (sign(currentValue) × IC), gated on individual
+    // significance — never from the manifest's declared dir, and never
+    // guessed. A signal with no proven measurement at this horizon simply
+    // isn't in the list.
     var bullDrivers = [], bearDrivers = [];
-    for (var i = 0; i < signals.length; i++) {
-      var s = signals[i];
-      if (!s.dir || s.currentValue === null || s.currentValue === undefined || !isFinite(s.currentValue)) continue;
-      var read = deriveDirRead(s.dir, s.currentValue);
-      if (!read) continue;
-      var entry = { key: s.key, label: s.label, value: s.currentValue, absVal: Math.abs(s.currentValue) };
-      if (read === 'bull') bullDrivers.push(entry);
+    for (var i = 0; i < drivers.length; i++) {
+      var d = drivers[i];
+      var entry = { key: d.key, label: d.label, value: d.value };
+      if (d.direction === 'bull') bullDrivers.push(entry);
       else bearDrivers.push(entry);
     }
-
-    // Sort by distance from neutral (strongest first), cap at 6
-    bullDrivers.sort(function (a, b) { return b.absVal - a.absVal; });
-    bearDrivers.sort(function (a, b) { return b.absVal - a.absVal; });
-    bullDrivers = bullDrivers.slice(0, 6);
-    bearDrivers = bearDrivers.slice(0, 6);
 
     if (!bullDrivers.length && !bearDrivers.length) {
       panel.innerHTML = '<span class="bias-drivers-empty">Drivers appear as signals prove out</span>';
