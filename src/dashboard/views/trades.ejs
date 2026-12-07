@@ -241,15 +241,8 @@
 
   function renderTable(trades) {
     var tbody = document.getElementById('trades-body');
-    var cumPnl = 0;
 
-    // Accumulate oldest-first for cumulative, then reverse for display (newest-first)
-    var withCumul = trades.slice().reverse().map(function (t) {
-      if (t.pnl !== null && t.pnl !== undefined && t.success) cumPnl += t.pnl;
-      return { trade: t, cumul: cumPnl };
-    }).reverse();
-
-    if (!withCumul.length) {
+    if (!trades.length) {
       tbody.innerHTML = '';
       document.getElementById('empty-msg').style.display = '';
       document.getElementById('load-more-wrap').style.display = 'none';
@@ -257,8 +250,10 @@
     }
     document.getElementById('empty-msg').style.display = 'none';
 
-    var html = withCumul.map(function (item) {
-      var t = item.trade;
+    // `cumulative` is computed server-side over the full filtered set, not
+    // just the rows loaded here — see Logger.getFilteredTradesWithCumulative.
+    // That's what keeps this column consistent with the Net P&L header above.
+    var html = trades.map(function (t) {
       var preFee   = (t.fees === null || t.fees === undefined);
       var grossPnl = t.pnl;
       var fees     = preFee ? null : t.fees;
@@ -281,7 +276,7 @@
         + '<td>' + fmtPnl(grossPnl) + '</td>'
         + '<td>' + feesCell + '</td>'
         + '<td>' + fmtPnl(grossPnl) + '</td>'
-        + '<td>' + fmtPnl(item.cumul) + '</td>'
+        + '<td>' + fmtPnl(t.cumulative) + '</td>'
         + '<td>' + statusCell + '</td>'
         + '</tr>';
     }).join('');

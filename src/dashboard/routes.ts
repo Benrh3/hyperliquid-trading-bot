@@ -265,8 +265,8 @@ export function createRouter(
   });
 
   router.get("/trades", (_req, res) => {
-    const { trades, total } = logger.getFilteredTrades({ success: 1, limit: 200 });
-    const stats        = logger.getTradeStats();
+    const { trades, total } = logger.getFilteredTradesWithCumulative({ success: 1, limit: 200 });
+    const stats        = logger.getTradeStats({ success: 1 });
     const options      = logger.getTradeFilterOptions();
     const activeBotIds = (laneManager?.getBotStates() ?? []).map((b) => b.id);
     res.render("trades", { trades, total, stats, options, activeBotIds });
@@ -281,8 +281,8 @@ export function createRouter(
     const success  = typeof req.query.success  === "string" ? parseInt(req.query.success) : undefined;
     const live     = typeof req.query.live     === "string" ? parseInt(req.query.live)    : undefined;
 
-    const { trades, total } = logger.getFilteredTrades({ botId, strategy, coin, success, live, limit, offset });
-    const stats        = logger.getTradeStats({ botId, strategy, coin, live });
+    const { trades, total } = logger.getFilteredTradesWithCumulative({ botId, strategy, coin, success, live, limit, offset });
+    const stats        = logger.getTradeStats({ botId, strategy, coin, success, live });
     const options      = logger.getTradeFilterOptions();
     const activeBotIds = (laneManager?.getBotStates() ?? []).map((b) => b.id);
     res.json({ trades, total, stats, options, activeBotIds, hasMore: offset + trades.length < total });

@@ -285,12 +285,61 @@ export class Logger {
     return { trades, total };
   }
 
-  /** Summary stats over closed executed trades only (success=1, pnl IS NOT NULL). */
-  getTradeStats(filters?: { botId?: string; strategy?: string; coin?: string; live?: number }): {
+  /**
+   * Same filtering as getFilteredTrades, but each row also carries
+   * `cumulative`: the running sum of pnl (success=1, pnl IS NOT NULL trades
+   * only) over the ENTIRE filtered set up to and including that row's
+   * position — not just the page being returned. Rows are sorted newest
+   * first, so the top row's cumulative always equals the full filtered
+   * total, i.e. exactly what getTradeStats().netPnl reports for the same
+   * filters. This is what the Trades page's Cumul. column uses, so the
+   * header and the top table row agree by construction instead of the
+   * header summing the whole filtered history while the column only summed
+   * whatever page happened to be loaded in the browser.
+   */
+  getFilteredTradesWithCumulative(filters: {
+    botId?: string; strategy?: string; coin?: string; success?: number; live?: number;
+    limit?: number; offset?: number;
+  }): { trades: Array<TradeRow & { cumulative: number }>; total: number } {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filters.botId)    { clauses.push("bot_id = ?");   params.push(filters.botId); }
+    if (filters.strategy) { clauses.push("strategy = ?"); params.push(filters.strategy); }
+    if (filters.coin)     { clauses.push("coin = ?");     params.push(filters.coin); }
+    if (filters.success !== undefined) { clauses.push("success = ?"); params.push(filters.success); }
+    if (filters.live !== undefined)    { clauses.push("live = ?");    params.push(filters.live); }
+    const where = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
+    const total = (this.db.prepare("SELECT COUNT(*) as n FROM trades" + where).get(...params) as { n: number }).n;
+    const limit  = Math.min(filters.limit ?? 200, 500);
+    const offset = filters.offset ?? 0;
+
+    const trades = this.db.prepare(`
+      WITH base AS (SELECT * FROM trades${where}),
+      with_cumul AS (
+        SELECT *,
+          SUM(CASE WHEN success = 1 AND pnl IS NOT NULL THEN pnl ELSE 0 END)
+            OVER (ORDER BY created_at ASC, id ASC) AS cumulative
+        FROM base
+      )
+      SELECT * FROM with_cumul ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
+    `).all(...params, limit, offset) as Array<TradeRow & { cumulative: number }>;
+
+    return { trades, total };
+  }
+
+  /**
+   * Summary stats over closed executed trades (pnl IS NOT NULL), scoped by the
+   * same filters as getFilteredTrades/getFilteredTradesWithCumulative —
+   * including `success`, so this always matches whatever the Status filter
+   * on the Trades page is currently showing rather than silently always
+   * meaning "OK only" regardless of the UI's selection.
+   */
+  getTradeStats(filters?: { botId?: string; strategy?: string; coin?: string; success?: number; live?: number }): {
     totalTrades: number; netPnl: number; winRate: number; avgNetPnl: number;
   } {
-    const clauses = ["success = 1", "pnl IS NOT NULL"];
+    const clauses = ["pnl IS NOT NULL"];
     const params: (string | number)[] = [];
+    if (filters?.success !== undefined) { clauses.push("success = ?"); params.push(filters.success); }
     if (filters?.botId)    { clauses.push("bot_id = ?");   params.push(filters.botId); }
     if (filters?.strategy) { clauses.push("strategy = ?"); params.push(filters.strategy); }
     if (filters?.coin)     { clauses.push("coin = ?");     params.push(filters.coin); }
