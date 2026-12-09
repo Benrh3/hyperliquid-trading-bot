@@ -14,6 +14,7 @@ import type { FundingMatrixPoller } from "../funding-matrix.js";
 import type { MarketStore } from "../market/store.js";
 import { createRouter } from "./routes.js";
 import { createPublicArbRouter } from "./public-arb.js";
+import { createPublicResearchRouter } from "./public-research.js";
 import { isAuthenticated, requireAdmin, createAuthRouter } from "./auth.js";
 
 export interface BotState {
@@ -140,6 +141,7 @@ export function startDashboard(logger: Logger, strategies: Strategy[] = [], feed
 
   app.use("/", createRouter(logger, state, strategies, feed, executor, laneManager, dydxPoller, fundingMatrix, marketStore));
   app.use("/", createPublicArbRouter(logger, state, fundingMatrix));
+  app.use("/", createPublicResearchRouter(logger));
 
   // env var takes precedence over the JSON config default so that DASHBOARD_PORT
   // in .env is respected without touching config files.
