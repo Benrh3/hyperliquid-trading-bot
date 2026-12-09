@@ -419,6 +419,9 @@
   'use strict';
 
   var IS_ADMIN = <%= isAdmin %>;
+  // "LIVE" only on mainnet; on testnet live-mode bots are labelled TESTNET (no real funds).
+  var LIVE_LABEL = <%- JSON.stringify(liveLabel) %>;
+  var LIVE_DESC  = <%- JSON.stringify(liveDescription) %>;
   var STRATEGY_SUMMARIES = <%- JSON.stringify(Object.fromEntries(registry.map(e => [e.id, e.summary]))) %>;
   var STRATEGY_REQUIRES_SIGNALS = <%- JSON.stringify(Object.fromEntries(registry.map(e => [e.id, !!e.requiresSignals]))) %>;
   var STRATEGY_CATEGORY = <%- JSON.stringify(Object.fromEntries(registry.map(e => [e.id, e.category]))) %>;
@@ -605,7 +608,7 @@
 
     strip.innerHTML =
       summaryTile('Total P&amp;L', fmtPnl(totalPnl), pnlCls(totalPnl), runningCount + ' running') +
-      summaryTile('Fleet', liveCount + ' live', '', paperCount + ' paper') +
+      summaryTile('Fleet', liveCount + ' ' + LIVE_LABEL.toLowerCase(), '', paperCount + ' paper') +
       summaryTile('Bots', String(bots.length), '', runningCount + ' active') +
       summaryTile('Best Performer', bestVal, bestBot ? pnlCls(bestPnl) : '', bestSub) +
       summaryTile('Shadow Stance', shadowVal, '', shadowSub);
@@ -642,7 +645,7 @@
         }).join('')
       : '<span class="pos-badge pos-flat">WAITING</span>';
     var modeBadge = isLive
-      ? '<span style="font-size:10px;font-weight:700;letter-spacing:.04em;padding:2px 7px;border-radius:99px;background:rgba(240,136,62,.15);color:#f0883e;border:1px solid rgba(240,136,62,.35)">LIVE</span>'
+      ? '<span style="font-size:10px;font-weight:700;letter-spacing:.04em;padding:2px 7px;border-radius:99px;background:rgba(240,136,62,.15);color:#f0883e;border:1px solid rgba(240,136,62,.35)">' + LIVE_LABEL + '</span>'
       : '<span style="font-size:10px;font-weight:600;letter-spacing:.03em;padding:2px 7px;border-radius:99px;background:rgba(129,140,248,.12);color:var(--muted)">PAPER</span>';
     return { legsHtml: legsHtml, modeBadge: modeBadge, mode: mode, isLive: isLive };
   }
@@ -657,7 +660,7 @@
     var feePaid      = grossFunding - netPnl;
     var toggleBtn = IS_ADMIN
       ? '<button class="bc-btn cv-mode-toggle" data-id="' + b.id + '" data-current="' + cv.mode + '" style="font-size:var(--t-label);padding:2px var(--sp-2)">'
-        + (cv.isLive ? 'Switch to PAPER' : 'Switch to LIVE') + '</button>'
+        + (cv.isLive ? 'Switch to PAPER' : 'Switch to ' + LIVE_LABEL) + '</button>'
       : '';
 
     return '<div class="bc-row" style="align-items:center">'
@@ -681,7 +684,7 @@
       + '<div class="bc-row"><span class="bc-lbl">7d capture</span><span class="bc-val ' + (b.rolling7dCapturePct != null ? pnlCls(b.rolling7dCapturePct) : '') + '">' + (b.rolling7dCapturePct != null ? (b.rolling7dCapturePct >= 0 ? '+' : '') + b.rolling7dCapturePct.toFixed(3) + '%' : '—') + '</span></div>'
       + (b.crossVenuePausedReason ? '<div class="bc-row" style="margin-top:var(--sp-1)"><span style="font-size:var(--t-label);color:var(--amber,#d29922);line-height:1.4;font-weight:500">&#9888; ' + esc(b.crossVenuePausedReason) + '</span></div>' : '')
       + '<div class="bc-row" style="margin-top:var(--sp-1)"><span style="font-size:10px;color:var(--muted);font-style:italic;line-height:1.4">'
-      + (cv.isLive ? 'LIVE — real orders on HL &amp; dYdX testnet. Flip: +30%, max 1/hr.' : 'PAPER — no real orders. Min spread: 0.005%/hr. Flip: +30%, max 1/hr.')
+      + (cv.isLive ? esc(LIVE_DESC) + ' Flip: +30%, max 1/hr.' : 'PAPER — no real orders. Min spread: 0.005%/hr. Flip: +30%, max 1/hr.')
       + '</span></div>'
       + '<div class="bc-row"><span class="bc-lbl">Started</span><span class="bc-val">' + timeAgo(b.startedAt) + '</span></div>';
   }
@@ -698,7 +701,7 @@
     // Face badges
     var modeBadge = isShadow
       ? '<span class="bc2-badge bc2-shadow">SHADOW</span>'
-      : (b.live ? '<span class="bc2-badge bc2-live">LIVE</span>' : '<span class="bc2-badge bc2-paper">PAPER</span>');
+      : (b.live ? '<span class="bc2-badge bc2-live">' + LIVE_LABEL + '</span>' : '<span class="bc2-badge bc2-paper">PAPER</span>');
     var statusBadge = isError
       ? '<span class="bc2-badge bc2-error-b">Error</span>'
       : (isPaused ? '<span class="bc2-badge bc2-paused-b">Paused</span>' : '<span class="bc2-badge bc2-running">Running</span>');
@@ -922,8 +925,10 @@
         var next    = current === 'live' ? 'paper' : 'live';
         if (next === 'live') {
           if (!confirm(
-            'Switch to LIVE mode?\n\n'
-            + 'Real orders will be placed on Hyperliquid testnet and dYdX testnet.\n'
+            'Switch to ' + LIVE_LABEL + ' mode?\n\n'
+            + (LIVE_LABEL === 'LIVE'
+                ? 'Real orders will be placed on Hyperliquid and dYdX.\n'
+                : 'Test orders will be placed on Hyperliquid testnet and dYdX testnet (no real funds).\n')
             + 'DYDX_TESTNET_MNEMONIC must be set in .env.\n\n'
             + 'Existing paper positions will be reset.'
           )) return;
@@ -959,7 +964,7 @@
     for (var i = 0; i < bots.length; i++) {
       var b = bots[i];
       var kind = kindOf(b);
-      var label = b.categoryLabel || 'Strategy';
+      var label = (b.categoryLabel || 'Strategy').replace(/ · LIVE$/, ' · ' + LIVE_LABEL); // server label says LIVE for live-mode cross-venue bots
       if (!kindGroups[kind]) kindGroups[kind] = {};
       if (!kindGroups[kind][label]) kindGroups[kind][label] = [];
       kindGroups[kind][label].push(b);
@@ -1217,11 +1222,11 @@
     } else if (crossVenue) {
       mLive.disabled = false;
       mLiveW.style.display = 'none';
-      mLiveH.textContent = 'Switch to LIVE mode (places real orders on Hyperliquid and dYdX testnet — requires DYDX_TESTNET_MNEMONIC)';
+      mLiveH.textContent = 'Switch to ' + LIVE_LABEL + ' mode (places ' + (LIVE_LABEL === 'LIVE' ? 'real' : 'test') + ' orders on Hyperliquid and dYdX' + (LIVE_LABEL === 'LIVE' ? '' : ' testnet') + ' — requires DYDX_TESTNET_MNEMONIC)';
     } else {
       mLive.disabled = false;
       mLiveW.style.display = 'none';
-      mLiveH.textContent = 'Switch to LIVE mode (places real testnet orders on Hyperliquid)';
+      mLiveH.textContent = 'Switch to ' + LIVE_LABEL + ' mode (places ' + (LIVE_LABEL === 'LIVE' ? 'real' : 'test') + ' orders on Hyperliquid' + (LIVE_LABEL === 'LIVE' ? '' : ' testnet') + ')';
     }
 
     if (!crossVenue && mAcctDisp) {

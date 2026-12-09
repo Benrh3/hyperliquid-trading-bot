@@ -1,3 +1,4 @@
+import { liveModeLabel, liveModeDescription } from "./mode-label.js";
 import { Router } from "express";
 import { join } from "path";
 import { RSI } from "technicalindicators";
@@ -663,7 +664,10 @@ export function createRouter(
       } catch { /* scoring unavailable — gate status left empty */ }
     }
 
+    const liveLabel = liveModeLabel(config.exchange.network);
     res.render("bots", {
+      liveLabel,
+      liveDescription: liveModeDescription(liveLabel),
       network:  config.exchange.network,
       coin:     config.exchange.coin,
       // Signal strategies are included: shadow (paper-only) mode is now supported.
