@@ -64,8 +64,8 @@ export function createPublicResearchRouter(logger: Pick<Logger, "getResearchTime
   let cache: { body: PublicResearchBody | null; at: number } = { body: null, at: 0 };
 
   router.get("/api/public/research", (req, res) => {
-    // Always the single allowed origin; browsers on any other origin are blocked.
-    res.set("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
+    // Allow header only for the one permitted origin; any other origin gets none.
+    if (req.get("origin") === ALLOWED_ORIGIN) res.set("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
     res.set("Vary", "Origin");
     res.set("Cache-Control", "public, max-age=60");
     try {

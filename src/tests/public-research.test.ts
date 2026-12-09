@@ -66,13 +66,23 @@ describe("GET /api/public/research", () => {
   });
   afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
-  it("returns JSON with CORS for benhowbrook.xyz only", async () => {
-    const res = await fetch(`${base}/api/public/research`, { headers: { Origin: "https://evil.example" } });
+  it("allows https://benhowbrook.xyz", async () => {
+    const res = await fetch(`${base}/api/public/research`, { headers: { Origin: "https://benhowbrook.xyz" } });
     expect(res.status).toBe(200);
     expect(res.headers.get("access-control-allow-origin")).toBe("https://benhowbrook.xyz");
     expect(res.headers.get("vary")).toContain("Origin");
     const body = (await res.json()) as { count: number };
     expect(body.count).toBe(1);
+  });
+  it("sends no allow header to other origins (incl. www and no Origin)", async () => {
+    for (const origin of ["https://evil.example", "https://www.benhowbrook.xyz", "http://benhowbrook.xyz"]) {
+      const res = await fetch(`${base}/api/public/research`, { headers: { Origin: origin } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("access-control-allow-origin")).toBeNull();
+      expect(res.headers.get("vary")).toContain("Origin");
+    }
+    const none = await fetch(`${base}/api/public/research`);
+    expect(none.headers.get("access-control-allow-origin")).toBeNull();
   });
   it("caches between requests", async () => {
     const before = calls;
